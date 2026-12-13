@@ -95,6 +95,11 @@ struct preview_capture_context {
     guint64 generation;
 };
 
+struct preview_surface_context {
+    guint32 window_id;
+    guint64 generation;
+};
+
 struct preview_damage_watch {
     guint32 window_id;
     guint64 generation;
@@ -885,6 +890,70 @@ static void request_visible_previews(struct app_state *state,
     }
 }
 
+static void request_pending_visible_previews(struct app_state *state)
+{
+    if (!state || state->closed || !state->visible_workspaces) return;
+    GPtrArray *workspaces = g_ptr_array_new_with_free_func(
+        (GDestroyNotify)i3_workspace_free);
+    GHashTableIter iter;
+    gpointer key = NULL;
+    g_hash_table_iter_init(&iter, state->visible_workspaces);
+    while (g_hash_table_iter_next(&iter, &key, NULL)) {
+        struct i3_workspace *workspace = g_try_new0(struct i3_workspace, 1);
+        if (!workspace) continue;
+        workspace->name = g_strdup(key);
+        if (!workspace->name) {
+            g_free(workspace);
+            continue;
+        }
+        workspace->visible = TRUE;
+        g_ptr_array_add(workspaces, workspace);
+    }
+    request_visible_previews(state, workspaces);
+    g_ptr_array_unref(workspaces);
+}
+
+static void preview_surface_done(GObject *source, GAsyncResult *result,
+                                 gpointer user_data)
+{
+    struct preview_surface_context *context = user_data;
+    struct app_state *state = g_object_get_data(source, "macoverview-state");
+    GError *error = NULL;
+    cairo_surface_t *surface = preview_surface_new_finish(result, &error);
+    guint64 *generation = state
+        ? preview_generation(state, context->window_id) : NULL;
+    if (state) {
+        g_hash_table_remove(state->preview_inflight,
+                            GUINT_TO_POINTER(context->window_id));
+        if (state->outstanding_previews) state->outstanding_previews--;
+    }
+    if (surface && state && !state->closed && generation &&
+        *generation == context->generation) {
+        struct preview_image *image = g_try_new0(struct preview_image, 1);
+        if (image) {
+            image->generation = context->generation;
+            image->surface = surface;
+            remember_preview_image(state,
+                GUINT_TO_POINTER(context->window_id), image);
+            queue_miniature_draws(state->workspace_list);
+            surface = NULL;
+        }
+    }
+    struct preview_damage_watch *watch = state
+        ? damage_watch_for_window(state, context->window_id) : NULL;
+    gboolean refresh_dirty = watch && watch->dirty &&
+        preview_window_visible(state, context->window_id);
+    if (state && !state->closed && generation &&
+        *generation != context->generation)
+        request_preview(state, context->window_id, TRUE);
+    else if (state && !state->closed && refresh_dirty)
+        request_preview(state, context->window_id, TRUE);
+    request_pending_visible_previews(state);
+    if (surface) cairo_surface_destroy(surface);
+    g_clear_error(&error);
+    g_free(context);
+}
+
 static void preview_capture_done(GObject *source, GAsyncResult *result,
                                  gpointer user_data)
 {
@@ -893,11 +962,9 @@ static void preview_capture_done(GObject *source, GAsyncResult *result,
     struct app_state *state = g_object_get_data(G_OBJECT(context->window),
                                                  "macoverview-state");
     if (!state) goto done;
-    g_hash_table_remove(state->preview_inflight,
-                        GUINT_TO_POINTER(context->window_id));
-    if (state->outstanding_previews) state->outstanding_previews--;
     guint64 *current_generation = preview_generation(state,
                                                       context->window_id);
+    gboolean surface_pending = FALSE;
     if (!state->closed && current_generation &&
         *current_generation == context->generation) {
         gboolean visible = preview_window_visible(state,
@@ -911,26 +978,23 @@ static void preview_capture_done(GObject *source, GAsyncResult *result,
         if (stored) {
             const struct preview_cache_entry *entry = preview_cache_lookup(
                 state->preview_cache, context->window_id);
-            cairo_surface_t *surface = preview_surface_new(entry);
-            if (surface) {
-                struct preview_image *image = g_try_new0(
-                    struct preview_image, 1);
-                if (image) {
-                    image->generation = context->generation;
-                    image->surface = surface;
-                    remember_preview_image(state,
-                        GUINT_TO_POINTER(context->window_id), image);
-                    g_debug("preview capture stored for X11 window %u (%ux%u, %s)",
-                        context->window_id, entry->width, entry->height,
-                        entry->state == PREVIEW_CACHE_CACHED ? "cached" : "live");
-                    if (visible)
-                        start_damage_watch(state, context->window_id,
-                            context->generation, entry->width, entry->height);
-                } else {
-                    cairo_surface_destroy(surface);
-                }
+            struct preview_surface_context *surface_context =
+                g_try_new0(struct preview_surface_context, 1);
+            if (entry && surface_context) {
+                surface_context->window_id = context->window_id;
+                surface_context->generation = context->generation;
+                preview_surface_new_async(G_OBJECT(context->window), entry,
+                    NULL, preview_surface_done, surface_context);
+                surface_pending = TRUE;
+                g_debug("preview capture stored for X11 window %u (%ux%u, %s)",
+                    context->window_id, entry->width, entry->height,
+                    entry->state == PREVIEW_CACHE_CACHED ? "cached" : "live");
+                if (visible)
+                    start_damage_watch(state, context->window_id,
+                        context->generation, entry->width, entry->height);
+            } else {
+                g_free(surface_context);
             }
-            queue_miniature_draws(state->workspace_list);
         }
         g_clear_error(&error);
     } else {
@@ -944,6 +1008,11 @@ static void preview_capture_done(GObject *source, GAsyncResult *result,
         g_clear_pointer(&pixels, g_bytes_unref);
         g_clear_error(&error);
     }
+    if (!surface_pending) {
+        g_hash_table_remove(state->preview_inflight,
+                            GUINT_TO_POINTER(context->window_id));
+        if (state->outstanding_previews) state->outstanding_previews--;
+    }
     guint64 *current = preview_generation(state, context->window_id);
     struct preview_damage_watch *watch = damage_watch_for_window(state,
                                                                   context->window_id);
@@ -955,6 +1024,7 @@ static void preview_capture_done(GObject *source, GAsyncResult *result,
         if (preview_window_visible(state, context->window_id))
             request_preview(state, context->window_id, TRUE);
     }
+    if (!surface_pending) request_pending_visible_previews(state);
 done:
     g_object_unref(context->window);
     g_free(context);

@@ -5,6 +5,18 @@
 #define PREVIEW_SURFACE_MAX_WIDTH 256U
 #define PREVIEW_SURFACE_MAX_HEIGHT 144U
 
+struct preview_surface_task {
+    struct preview_cache_entry entry;
+};
+
+static void preview_surface_task_free(gpointer user_data)
+{
+    struct preview_surface_task *data = user_data;
+    if (!data) return;
+    g_clear_pointer(&data->entry.pixels, g_bytes_unref);
+    g_free(data);
+}
+
 static guint8 interpolate_channel(guint8 top_left, guint8 top_right,
                                   guint8 bottom_left, guint8 bottom_right,
                                   gdouble x_weight, gdouble y_weight)
@@ -79,4 +91,61 @@ cairo_surface_t *preview_surface_new(const struct preview_cache_entry *entry)
     }
     cairo_surface_mark_dirty(surface);
     return surface;
+}
+
+static void preview_surface_worker(GTask *task, gpointer source_object,
+                                   gpointer task_data,
+                                   GCancellable *cancellable)
+{
+    (void)source_object;
+    (void)cancellable;
+    struct preview_surface_task *data = task_data;
+    if (g_task_return_error_if_cancelled(task)) return;
+    cairo_surface_t *surface = preview_surface_new(&data->entry);
+    if (!surface) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                                "preview pixels are invalid or allocation failed");
+        return;
+    }
+    if (cancellable && g_cancellable_is_cancelled(cancellable)) {
+        cairo_surface_destroy(surface);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                                "preview conversion was cancelled");
+        return;
+    }
+    g_task_return_pointer(task, surface,
+                          (GDestroyNotify)cairo_surface_destroy);
+}
+
+void preview_surface_new_async(GObject *source_object,
+                               const struct preview_cache_entry *entry,
+                               GCancellable *cancellable,
+                               GAsyncReadyCallback callback,
+                               gpointer user_data)
+{
+    GTask *task = g_task_new(source_object, cancellable, callback, user_data);
+    if (!entry || !entry->pixels) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                                "preview entry is missing pixel data");
+        g_object_unref(task);
+        return;
+    }
+    struct preview_surface_task *data = g_try_new0(struct preview_surface_task, 1);
+    if (!data) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                                "unable to allocate preview conversion state");
+        g_object_unref(task);
+        return;
+    }
+    data->entry = *entry;
+    data->entry.pixels = g_bytes_ref(entry->pixels);
+    g_task_set_task_data(task, data, preview_surface_task_free);
+    g_task_run_in_thread(task, preview_surface_worker);
+    g_object_unref(task);
+}
+
+cairo_surface_t *preview_surface_new_finish(GAsyncResult *result, GError **error)
+{
+    g_return_val_if_fail(G_IS_TASK(result), NULL);
+    return g_task_propagate_pointer(G_TASK(result), error);
 }

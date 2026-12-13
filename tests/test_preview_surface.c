@@ -65,6 +65,42 @@ static void test_invalid_pixel_length_is_rejected(void)
     g_bytes_unref(bytes);
 }
 
+struct async_result {
+    GMainLoop *loop;
+    cairo_surface_t *surface;
+    GThread *main_thread;
+};
+
+static void surface_ready(GObject *source, GAsyncResult *result,
+                          gpointer user_data)
+{
+    (void)source;
+    struct async_result *test = user_data;
+    g_assert_true(g_thread_self() == test->main_thread);
+    test->surface = preview_surface_new_finish(result, NULL);
+    g_main_loop_quit(test->loop);
+}
+
+static void test_async_conversion_returns_to_main_context(void)
+{
+    GBytes *pixels = checkerboard_rgba(2880U, 1800U);
+    struct preview_cache_entry entry = {
+        .width = 2880U, .height = 1800U, .pixels = pixels
+    };
+    struct async_result test = {
+        .loop = g_main_loop_new(NULL, FALSE),
+        .main_thread = g_thread_self()
+    };
+    preview_surface_new_async(NULL, &entry, NULL, surface_ready, &test);
+    g_main_loop_run(test.loop);
+    g_assert_nonnull(test.surface);
+    g_assert_cmpint(cairo_image_surface_get_width(test.surface), ==, 230);
+    g_assert_cmpint(cairo_image_surface_get_height(test.surface), ==, 144);
+    cairo_surface_destroy(test.surface);
+    g_main_loop_unref(test.loop);
+    g_bytes_unref(pixels);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -74,5 +110,7 @@ int main(int argc, char **argv)
                     test_bilinear_filter_smooths_checkerboard);
     g_test_add_func("/preview-surface/reject-invalid-length",
                     test_invalid_pixel_length_is_rejected);
+    g_test_add_func("/preview-surface/async-main-context",
+                    test_async_conversion_returns_to_main_context);
     return g_test_run();
 }

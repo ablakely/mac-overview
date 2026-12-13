@@ -21,7 +21,7 @@ preview_cache = static_library('mac-overview-preview-cache', 'src/preview_cache.
   include_directories: inc, dependencies: glib_dep)
 preview_surface = static_library('mac-overview-preview-surface',
   'src/preview_surface.c', include_directories: inc,
-  dependencies: [glib_dep, cairo_dep, math_dep])
+  dependencies: [glib_dep, gio_dep, cairo_dep, math_dep])
 if x11_dep.found() and xcomposite_dep.found() and xdamage_dep.found() and xcb_dep.found() and xcb_composite_dep.found() and xcb_damage_dep.found()
   preview_x11 = static_library('mac-overview-preview-x11', 'src/preview_x11.c',
     include_directories: inc,

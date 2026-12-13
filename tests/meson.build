@@ -32,7 +32,7 @@ test('preview cache lifecycle', preview_cache_test)
 preview_surface_test = executable('test-preview-surface',
   'test_preview_surface.c', include_directories: inc,
   link_with: [preview_surface, preview_cache],
-  dependencies: [glib_dep, cairo_dep])
+  dependencies: [glib_dep, gio_dep, cairo_dep])
 test('preview surface filtering', preview_surface_test)
 
 search_test = executable('test-i3-search', 'test_i3_search.c',
