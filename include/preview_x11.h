@@ -3,6 +3,7 @@
 
 #include <X11/Xlib.h>
 #include <xcb/xcb.h>
+#include <xcb/damage.h>
 #include <glib.h>
 
 struct preview_x11_capabilities {
@@ -28,6 +29,15 @@ gboolean preview_x11_name_visible_window(xcb_connection_t *connection,
                                          xcb_pixmap_t *pixmap,
                                          gint *offset_x, gint *offset_y,
                                          GError **error);
+gboolean preview_x11_create_visible_damage(xcb_connection_t *connection,
+                                           xcb_window_t window,
+                                           xcb_damage_damage_t *damage,
+                                           GError **error);
+gboolean preview_x11_ack_damage(xcb_connection_t *connection,
+                                xcb_damage_damage_t damage,
+                                GError **error);
+void preview_x11_destroy_damage(xcb_connection_t *connection,
+                                xcb_damage_damage_t damage);
 GQuark preview_x11_error_quark(void);
 #define PREVIEW_X11_ERROR (preview_x11_error_quark())
 enum preview_x11_error {

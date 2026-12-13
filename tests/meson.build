@@ -34,7 +34,7 @@ search_test = executable('test-i3-search', 'test_i3_search.c',
   dependencies: [glib_dep, json_dep])
 test('i3 workspace search', search_test)
 
-if x11_dep.found() and xcomposite_dep.found() and xdamage_dep.found() and xcb_dep.found() and xcb_composite_dep.found()
+if x11_dep.found() and xcomposite_dep.found() and xdamage_dep.found() and xcb_dep.found() and xcb_composite_dep.found() and xcb_damage_dep.found()
   preview_x11_test = executable('test-preview-x11', 'test_preview_x11.c',
     include_directories: inc, link_with: preview_x11,
     dependencies: [glib_dep, x11_dep, xcb_dep])
@@ -42,5 +42,5 @@ if x11_dep.found() and xcomposite_dep.found() and xdamage_dep.found() and xcb_de
   composite_x11_test = executable('test-preview-composite-x11',
     'test_preview_composite_x11.c', include_directories: inc,
     link_with: preview_x11,
-    dependencies: [glib_dep, xcb_dep, xcb_composite_dep])
+    dependencies: [glib_dep, xcb_dep, xcb_composite_dep, xcb_damage_dep])
 endif

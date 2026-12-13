@@ -151,6 +151,131 @@ static int test_unredirected(xcb_window_t client)
     return 0;
 }
 
+static int count_damage_events(xcb_connection_t *connection,
+                               xcb_drawable_t drawable,
+                               xcb_damage_damage_t damage,
+                               guint timeout_ms)
+{
+    const xcb_query_extension_reply_t *extension =
+        xcb_get_extension_data(connection, &xcb_damage_id);
+    if (!extension || !extension->present) return -1;
+    gint64 deadline = g_get_monotonic_time() +
+                      (gint64)timeout_ms * 1000;
+    int count = 0;
+    do {
+        xcb_generic_event_t *event;
+        while ((event = xcb_poll_for_event(connection)) != NULL) {
+            if ((event->response_type & 0x7f) ==
+                    extension->first_event + XCB_DAMAGE_NOTIFY) {
+                xcb_damage_notify_event_t *notify =
+                    (xcb_damage_notify_event_t *)event;
+                if (notify->drawable == drawable && notify->damage == damage)
+                    count++;
+            }
+            free(event);
+        }
+        if (count > 0) break;
+        g_usleep(1000);
+    } while (g_get_monotonic_time() < deadline);
+    return count;
+}
+
+static void paint_window(xcb_connection_t *connection, xcb_window_t window,
+                         uint32_t color, int16_t x, int16_t y)
+{
+    xcb_gcontext_t gc = xcb_generate_id(connection);
+    uint32_t foreground = color;
+    xcb_create_gc(connection, gc, window, XCB_GC_FOREGROUND, &foreground);
+    xcb_rectangle_t rectangle = {x, y, 40, 40};
+    xcb_poly_fill_rectangle(connection, window, gc, 1, &rectangle);
+    xcb_free_gc(connection, gc);
+    xcb_flush(connection);
+}
+
+static int test_damage(xcb_window_t client)
+{
+    xcb_connection_t *connection = xcb_connect(NULL, NULL);
+    g_assert_nonnull(connection);
+    g_assert_cmpint(xcb_connection_has_error(connection), ==, 0);
+    xcb_damage_damage_t damage = 0;
+    GError *error = NULL;
+    if (!preview_x11_create_visible_damage(connection, client, &damage,
+                                            &error)) {
+        g_printerr("could not watch visible client damage: %s\n",
+                   error ? error->message : "unknown error");
+        g_clear_error(&error);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    gboolean quiet = FALSE;
+    for (guint attempt = 0; attempt < 5; attempt++) {
+        if (!preview_x11_ack_damage(connection, damage, &error)) {
+            g_printerr("could not clear initial damage: %s\n",
+                       error ? error->message : "unknown error");
+            g_clear_error(&error);
+            preview_x11_destroy_damage(connection, damage);
+            xcb_disconnect(connection);
+            return 1;
+        }
+        if (count_damage_events(connection, client, damage, 50) == 0) {
+            quiet = TRUE;
+            break;
+        }
+    }
+    if (!quiet) {
+        g_printerr("initial XDamage notifications did not settle\n");
+        preview_x11_destroy_damage(connection, damage);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    if (!preview_x11_ack_damage(connection, damage, &error)) {
+        g_printerr("could not establish clean XDamage baseline: %s\n",
+                   error ? error->message : "unknown error");
+        g_clear_error(&error);
+        preview_x11_destroy_damage(connection, damage);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    paint_window(connection, client, 0x00ff0000, 0, 0);
+    int count = count_damage_events(connection, client, damage, 1000);
+    if (count < 1) {
+        g_printerr("expected an initial XDamage event, received %d\n", count);
+        preview_x11_destroy_damage(connection, damage);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    paint_window(connection, client, 0x0000ff00, 10, 10);
+    paint_window(connection, client, 0x000000ff, 20, 20);
+    count = count_damage_events(connection, client, damage, 100);
+    if (count != 0) {
+        g_printerr("XDamage delivered %d extra event(s) before acknowledgement\n",
+                   count);
+        preview_x11_destroy_damage(connection, damage);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    if (!preview_x11_ack_damage(connection, damage, &error)) {
+        g_printerr("could not acknowledge coalesced damage: %s\n",
+                   error ? error->message : "unknown error");
+        g_clear_error(&error);
+        preview_x11_destroy_damage(connection, damage);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    paint_window(connection, client, 0x00ffff00, 30, 30);
+    count = count_damage_events(connection, client, damage, 1000);
+    if (count < 1) {
+        g_printerr("XDamage did not report changes after acknowledgement\n");
+        preview_x11_destroy_damage(connection, damage);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    preview_x11_destroy_damage(connection, damage);
+    xcb_disconnect(connection);
+    g_print("visible XDamage notification, coalescing, and acknowledgement passed\n");
+    return 0;
+}
+
 static int compositor_ready(void)
 {
     xcb_connection_t *connection = xcb_connect(NULL, NULL);
@@ -182,8 +307,9 @@ int main(int argc, char **argv)
         return compositor_ready();
     if (argc != 3 || (g_strcmp0(argv[1], "visible") != 0 &&
                       g_strcmp0(argv[1], "hidden") != 0 &&
-                      g_strcmp0(argv[1], "unredirected") != 0)) {
-        g_printerr("usage: %s fixture|compositor-ready|visible|hidden|unredirected [WINDOW_ID]\n", argv[0]);
+                      g_strcmp0(argv[1], "unredirected") != 0 &&
+                      g_strcmp0(argv[1], "damage") != 0)) {
+        g_printerr("usage: %s fixture|compositor-ready|visible|hidden|unredirected|damage [WINDOW_ID]\n", argv[0]);
         return 2;
     }
     char *end = NULL;
@@ -196,5 +322,7 @@ int main(int argc, char **argv)
         return test_visible((xcb_window_t)window);
     if (g_strcmp0(argv[1], "hidden") == 0)
         return test_hidden((xcb_window_t)window);
+    if (g_strcmp0(argv[1], "damage") == 0)
+        return test_damage((xcb_window_t)window);
     return test_unredirected((xcb_window_t)window);
 }

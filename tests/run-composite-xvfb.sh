@@ -83,8 +83,9 @@ while ! DISPLAY=$display "$probe" compositor-ready; do
     sleep 0.05
 done
 DISPLAY=$display "$probe" visible "$window_id"
+DISPLAY=$display "$probe" damage "$window_id"
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
     i3-msg 'workspace "preview-target"' >/dev/null
 sleep 0.2
 DISPLAY=$display "$probe" hidden "$window_id"
-echo "visible and hidden XComposite cases passed in private Xvfb+i3+Picom"
+echo "visible, hidden, and XDamage cases passed in private Xvfb+i3+Picom"
