@@ -181,3 +181,26 @@ struct i3_layout *i3_layout_build(const struct i3_tree_node *workspace,
     }
     return layout;
 }
+
+gint64 i3_layout_hit_test(const struct i3_layout *layout, gint width, gint height,
+                          gdouble x, gdouble y)
+{
+    if (!layout || !layout->cells || width <= 16 || height <= 16 ||
+        !isfinite(x) || !isfinite(y) || x < 8.0 || y < 8.0 ||
+        x >= (gdouble)width - 8.0 || y >= (gdouble)height - 8.0)
+        return 0;
+
+    const gdouble normalized_x = (x - 8.0) / ((gdouble)width - 16.0);
+    const gdouble normalized_y = (y - 8.0) / ((gdouble)height - 16.0);
+    /* Cells are emitted in tree order; later floating nodes paint above tiled
+     * nodes, so walk backwards to select the visually topmost leaf. */
+    for (guint i = layout->cells->len; i > 0; i--) {
+        const struct i3_layout_cell *cell = g_ptr_array_index(layout->cells, i - 1U);
+        if (cell->width <= 0.0 || cell->height <= 0.0) continue;
+        if (normalized_x >= cell->x && normalized_y >= cell->y &&
+            normalized_x < cell->x + cell->width &&
+            normalized_y < cell->y + cell->height)
+            return cell->node_id;
+    }
+    return 0;
+}
