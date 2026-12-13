@@ -100,6 +100,32 @@ static void test_coalesced_frames(void)
     g_assert_cmpuint(decoded.frame_length, ==, I3_IPC_HEADER_SIZE);
 }
 
+static void test_encode_request(void)
+{
+    static const uint8_t payload[] = {'{', '}'};
+    GBytes *bytes = i3_ipc_encode_request(4, payload, sizeof(payload));
+    g_assert_nonnull(bytes);
+    gsize length = 0;
+    const uint8_t *data = g_bytes_get_data(bytes, &length);
+    g_assert_cmpuint(length, ==, I3_IPC_HEADER_SIZE + sizeof(payload));
+    g_assert_cmpmem(data, I3_IPC_MAGIC_SIZE, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
+    uint32_t type = 0, size = 0;
+    memcpy(&size, data + I3_IPC_MAGIC_SIZE, sizeof(size));
+    memcpy(&type, data + I3_IPC_MAGIC_SIZE + sizeof(size), sizeof(type));
+    g_assert_cmpuint(size, ==, sizeof(payload)); g_assert_cmpuint(type, ==, 4);
+    g_assert_cmpmem(data + I3_IPC_HEADER_SIZE, sizeof(payload), payload, sizeof(payload));
+    g_bytes_unref(bytes);
+}
+
+static void test_encode_bounds(void)
+{
+    g_assert_null(i3_ipc_encode_request(1, NULL, 1));
+    g_assert_null(i3_ipc_encode_request(1, NULL, I3_IPC_MAX_PAYLOAD + 1U));
+    GBytes *empty = i3_ipc_encode_request(4, NULL, 0);
+    g_assert_nonnull(empty); g_assert_cmpuint(g_bytes_get_size(empty), ==, I3_IPC_HEADER_SIZE);
+    g_bytes_unref(empty);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -111,5 +137,7 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-ipc/incomplete-payload", test_incomplete_payload);
     g_test_add_func("/i3-ipc/complete-payload", test_complete_payload);
     g_test_add_func("/i3-ipc/coalesced-frames", test_coalesced_frames);
+    g_test_add_func("/i3-ipc/encode-request", test_encode_request);
+    g_test_add_func("/i3-ipc/encode-bounds", test_encode_bounds);
     return g_test_run();
 }
