@@ -59,6 +59,8 @@ Chosen project license: MIT, matching the MacControl owner's existing macfand li
 
 ### 3. Preview provider
 
+- [x] Add an optional read-only X11 probe for Composite/Damage extensions and the per-screen compositor selection owner; it performs no redirection or capture.
+- [ ] Qualify naming pixmaps only for visible windows and handle asynchronous X errors without changing redirection ownership.
 - [x] Add a bounded memory-only snapshot cache model with live/cached/placeholder states, hidden-capture rejection, 16 MiB per-snapshot and 64 MiB/256-entry total limits, resize invalidation, and window-ID generation invalidation.
 - [ ] Connect the model to an XComposite provider only after compositor ownership and visible-window behavior are qualified.
 - Detect whether visible windows can be named through XComposite while Picom is active.
