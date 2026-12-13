@@ -27,6 +27,8 @@ struct client_result {
     guint invalid_moves;
     guint created_workspaces;
     guint renamed_workspaces;
+    guint focused_nodes;
+    guint rejected_node_ids;
     guint rejected_workspace_names;
     guint timeout_source;
     GError *error;
@@ -189,6 +191,10 @@ static gpointer fixture_server(gpointer data)
         !read_command_payload(G_IO_STREAM(control),
             "rename workspace to \"renamed\\\"; reload\"", &error) ||
         !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
+                     "[{\"success\":true}]", &error) ||
+        !read_command_payload(G_IO_STREAM(control),
+            "[con_id=\"73\"] focus", &error) ||
+        !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
                      "[{\"success\":true}]", &error))
         goto done;
     g_mutex_lock(&fixture->lock);
@@ -225,6 +231,8 @@ static void create_completed(gboolean success, const GError *error, gpointer dat
 static void rename_completed(gboolean success, const GError *error, gpointer data);
 static void invalid_workspace_name(gboolean success, const GError *error,
                                    gpointer data);
+static void focused_node(gboolean success, const GError *error, gpointer data);
+static void invalid_node(gboolean success, const GError *error, gpointer data);
 
 static void snapshot_received(const struct i3_tree_node *tree,
                              const GPtrArray *workspaces, gpointer data)
@@ -329,6 +337,36 @@ static void rename_completed(gboolean success, const GError *error, gpointer dat
         return;
     }
     result->renamed_workspaces++;
+    i3_workspace_session_focus_node_async(result->session, 73,
+                                           focused_node, result);
+}
+
+static void focused_node(gboolean success, const GError *error, gpointer data)
+{
+    struct client_result *result = data;
+    if (!success) {
+        result->error = error ? g_error_copy(error) :
+            g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "node focus failed");
+        g_main_loop_quit(result->loop);
+        return;
+    }
+    result->focused_nodes++;
+    i3_workspace_session_focus_node_async(result->session, 0,
+                                           invalid_node, result);
+}
+
+static void invalid_node(gboolean success, const GError *error, gpointer data)
+{
+    struct client_result *result = data;
+    if (!success && error && error->code == G_IO_ERROR_INVALID_ARGUMENT)
+        result->rejected_node_ids++;
+    else {
+        result->error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+            "node focus accepted an invalid container ID");
+        g_main_loop_quit(result->loop);
+        return;
+    }
     i3_workspace_session_create_async(result->session, "bad\nname",
                                        invalid_workspace_name, result);
 }
@@ -407,6 +445,8 @@ static void test_event_invalidation_and_reconnect_resync(void)
     g_assert_cmpuint(result.invalid_moves, ==, 1);
     g_assert_cmpuint(result.created_workspaces, ==, 1);
     g_assert_cmpuint(result.renamed_workspaces, ==, 1);
+    g_assert_cmpuint(result.focused_nodes, ==, 1);
+    g_assert_cmpuint(result.rejected_node_ids, ==, 1);
     g_assert_cmpuint(result.rejected_workspace_names, ==, 1);
     g_main_loop_unref(result.loop);
     g_object_unref(address);
