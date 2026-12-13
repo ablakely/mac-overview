@@ -76,6 +76,33 @@ static void test_generation_change_discards_reused_id(void)
     preview_cache_free(cache);
 }
 
+static void test_late_generation_cannot_regress_cache(void)
+{
+    struct preview_cache *cache = preview_cache_new();
+    GBytes *new_pixels = pixels_new(16);
+    GBytes *late_pixels = pixels_new(8);
+    GError *error = NULL;
+    g_assert_true(preview_cache_store_live(cache, 19, 101, 2, 2, TRUE,
+                                            new_pixels, &error));
+    g_assert_no_error(error);
+    g_assert_false(preview_cache_store_live(cache, 19, 100, 1, 2, TRUE,
+                                             late_pixels, &error));
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    g_assert_false(preview_cache_set_visibility(cache, 19, 100, FALSE));
+    preview_cache_resize(cache, 19, 100, 1, 1);
+    const struct preview_cache_entry *entry = preview_cache_lookup(cache, 19);
+    g_assert_nonnull(entry);
+    g_assert_cmpuint(entry->generation, ==, 101U);
+    g_assert_cmpuint(entry->width, ==, 2U);
+    g_assert_cmpuint(entry->height, ==, 2U);
+    g_assert_true(entry->pixels == new_pixels);
+    g_assert_cmpint(entry->state, ==, PREVIEW_CACHE_LIVE);
+    g_bytes_unref(late_pixels);
+    g_bytes_unref(new_pixels);
+    preview_cache_free(cache);
+}
+
 static void test_capture_bounds(void)
 {
     struct preview_cache *cache = preview_cache_new();
@@ -131,6 +158,7 @@ int main(int argc, char **argv)
     g_test_add_func("/preview-cache/lifecycle", test_live_cached_remap_lifecycle);
     g_test_add_func("/preview-cache/hidden-capture", test_hidden_capture_is_rejected);
     g_test_add_func("/preview-cache/id-generation", test_generation_change_discards_reused_id);
+    g_test_add_func("/preview-cache/stale-generation", test_late_generation_cannot_regress_cache);
     g_test_add_func("/preview-cache/bounds", test_capture_bounds);
     g_test_add_func("/preview-cache/total-bounds", test_total_memory_and_entry_bounds);
     return g_test_run();

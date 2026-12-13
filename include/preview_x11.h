@@ -29,6 +29,14 @@ gboolean preview_x11_name_visible_window(xcb_connection_t *connection,
                                          xcb_pixmap_t *pixmap,
                                          gint *offset_x, gint *offset_y,
                                          GError **error);
+/* Synchronously copies a viewable client crop from TrueColor visuals up to
+ * depth 24 to caller-owned tightly packed opaque RGBA8 bytes. The caller must
+ * unref the GBytes. Dimensions cap at 8192 and output at 16 MiB; call off the
+ * GTK render path. Other visuals return UNSUPPORTED. */
+GBytes *preview_x11_capture_visible_window(xcb_connection_t *connection,
+                                           xcb_window_t client,
+                                           guint *width, guint *height,
+                                           GError **error);
 gboolean preview_x11_create_visible_damage(xcb_connection_t *connection,
                                            xcb_window_t window,
                                            xcb_damage_damage_t *damage,
@@ -36,6 +44,7 @@ gboolean preview_x11_create_visible_damage(xcb_connection_t *connection,
 gboolean preview_x11_ack_damage(xcb_connection_t *connection,
                                 xcb_damage_damage_t damage,
                                 GError **error);
+/* Queue watch destruction without waiting for a server round trip. */
 void preview_x11_destroy_damage(xcb_connection_t *connection,
                                 xcb_damage_damage_t damage);
 GQuark preview_x11_error_quark(void);
@@ -45,7 +54,8 @@ enum preview_x11_error {
     PREVIEW_X11_ERROR_UNAVAILABLE,
     PREVIEW_X11_ERROR_NOT_VISIBLE,
     PREVIEW_X11_ERROR_UNSUPPORTED,
-    PREVIEW_X11_ERROR_SERVER
+    PREVIEW_X11_ERROR_SERVER,
+    PREVIEW_X11_ERROR_STALE
 };
 
 #endif

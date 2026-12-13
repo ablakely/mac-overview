@@ -27,6 +27,9 @@ struct preview_cache;
 
 struct preview_cache *preview_cache_new(void);
 void preview_cache_free(struct preview_cache *cache);
+/* Generations are monotonically increasing per XID. Late updates for an
+ * older generation are rejected/ignored so an async result cannot regress
+ * the cache after XID reuse. */
 gboolean preview_cache_store_live(struct preview_cache *cache,
     guint32 window_id, guint64 generation, guint width, guint height,
     gboolean source_visible, GBytes *pixels, GError **error);

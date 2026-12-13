@@ -1,8 +1,12 @@
 #include <gtk/gtk.h>
+#include <glib-unix.h>
 
 #include "i3_layout.h"
 #include "i3_search.h"
 #include "i3_session.h"
+#ifdef HAVE_PREVIEW_PROVIDER
+#include "preview_provider.h"
+#endif
 
 struct app_state {
     GtkWindow *window;
@@ -15,6 +19,22 @@ struct app_state {
     struct i3_tree_node *tree;
     gboolean closed;
     gboolean close_pending;
+#ifdef HAVE_PREVIEW_PROVIDER
+    struct preview_cache *preview_cache;
+    GCancellable *preview_cancellable;
+    GHashTable *preview_generations;
+    GHashTable *visible_workspaces;
+    GHashTable *preview_inflight;
+    GHashTable *preview_images;
+    GQueue *preview_image_order;
+    xcb_connection_t *damage_connection;
+    GHashTable *damage_watches;
+    guint damage_source;
+    guint damage_idle_source;
+    guint8 damage_event_base;
+    guint64 next_preview_generation;
+    guint outstanding_previews;
+#endif
 };
 
 struct workspace_view {
@@ -30,6 +50,7 @@ struct move_context {
 
 struct node_focus_data {
     gint64 node_id;
+    guint32 window_id;
     gchar *name;
 };
 
@@ -37,6 +58,28 @@ struct focus_context {
     GtkWindow *window;
     gchar *workspace_name;
 };
+
+#ifdef HAVE_PREVIEW_PROVIDER
+struct preview_image {
+    guint64 generation;
+    cairo_surface_t *surface;
+};
+
+struct preview_capture_context {
+    GtkWindow *window;
+    guint32 window_id;
+    guint64 generation;
+};
+
+struct preview_damage_watch {
+    guint32 window_id;
+    guint64 generation;
+    guint width;
+    guint height;
+    xcb_damage_damage_t damage;
+    gboolean dirty;
+};
+#endif
 
 static void move_done(gboolean success, const GError *error, gpointer user_data);
 static void workspace_action_done(gboolean success, const GError *error,
@@ -131,6 +174,7 @@ static struct i3_tree_node *clone_node(const struct i3_tree_node *source,
     struct i3_tree_node *copy = g_try_malloc0(sizeof(*copy));
     if (!copy) return NULL;
     copy->id = source->id;
+    copy->window_id = source->window_id;
     copy->focused = source->focused;
     copy->visible = source->visible;
     copy->has_percent = source->has_percent;
@@ -203,6 +247,573 @@ static const gchar *find_node_workspace(const struct i3_tree_node *node,
     return NULL;
 }
 
+#ifdef HAVE_PREVIEW_PROVIDER
+static void preview_image_free(gpointer data)
+{
+    struct preview_image *image = data;
+    if (!image) return;
+    if (image->surface) cairo_surface_destroy(image->surface);
+    g_free(image);
+}
+
+static void forget_preview_image(struct app_state *state, gpointer key)
+{
+    if (!state || !state->preview_image_order) return;
+    (void)g_queue_remove(state->preview_image_order, key);
+}
+
+static void remember_preview_image(struct app_state *state, gpointer key,
+                                   struct preview_image *image)
+{
+    forget_preview_image(state, key);
+    g_hash_table_replace(state->preview_images, key, image);
+    g_queue_push_tail(state->preview_image_order, key);
+    while (g_queue_get_length(state->preview_image_order) > 128U) {
+        gpointer oldest = g_queue_pop_head(state->preview_image_order);
+        g_hash_table_remove(state->preview_images, oldest);
+    }
+}
+
+static cairo_surface_t *preview_surface_new(
+    const struct preview_cache_entry *entry)
+{
+    if (!entry || !entry->pixels || !entry->width || !entry->height)
+        return NULL;
+    gsize bytes_length = 0;
+    const guint8 *pixels = g_bytes_get_data(entry->pixels, &bytes_length);
+    guint64 expected = (guint64)entry->width * entry->height * 4U;
+    if (!pixels || expected != bytes_length) return NULL;
+    guint scale_width = MAX(1U, MIN(256U, entry->width));
+    guint scale_height = MAX(1U, MIN(144U, entry->height));
+    gdouble scale = MIN((gdouble)scale_width / entry->width,
+                        (gdouble)scale_height / entry->height);
+    gint width = MAX(1, (gint)(entry->width * scale));
+    gint height = MAX(1, (gint)(entry->height * scale));
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                                           width, height);
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surface);
+        return NULL;
+    }
+    guint8 *target = cairo_image_surface_get_data(surface);
+    gint stride = cairo_image_surface_get_stride(surface);
+    for (gint y = 0; y < height; y++) {
+        guint source_y = (guint)(((guint64)y * entry->height) / height);
+        guint32 *row = (guint32 *)(target + (gsize)y * (gsize)stride);
+        for (gint x = 0; x < width; x++) {
+            guint source_x = (guint)(((guint64)x * entry->width) / width);
+            gsize offset = ((gsize)source_y * entry->width + source_x) * 4U;
+            row[x] = ((guint32)pixels[offset + 3U] << 24) |
+                     ((guint32)pixels[offset] << 16) |
+                     ((guint32)pixels[offset + 1U] << 8) |
+                     (guint32)pixels[offset + 2U];
+        }
+    }
+    cairo_surface_mark_dirty(surface);
+    return surface;
+}
+
+static void queue_miniature_draws(GtkWidget *widget)
+{
+    if (!widget) return;
+    if (GTK_IS_DRAWING_AREA(widget)) gtk_widget_queue_draw(widget);
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child))
+        queue_miniature_draws(child);
+}
+
+static void collect_window_ids(const struct i3_tree_node *node,
+                               GHashTable *present, guint depth)
+{
+    if (!node || depth > I3_TREE_MAX_DEPTH) return;
+    if (node->window_id) g_hash_table_add(present,
+        GUINT_TO_POINTER(node->window_id));
+    GPtrArray *arrays[] = {(GPtrArray *)node->nodes,
+                           (GPtrArray *)node->floating_nodes};
+    for (guint a = 0; a < G_N_ELEMENTS(arrays); a++) {
+        for (guint i = 0; arrays[a] && i < arrays[a]->len; i++)
+            collect_window_ids(g_ptr_array_index(arrays[a], i), present,
+                               depth + 1U);
+    }
+}
+
+static gboolean find_window_workspace_name(
+    const struct i3_tree_node *node, guint32 window_id,
+    const gchar *workspace_name, guint depth, const gchar **result);
+
+static void reconcile_preview_generations(struct app_state *state)
+{
+    GHashTable *present = g_hash_table_new(g_direct_hash, g_direct_equal);
+    if (!present) return;
+    collect_window_ids(state->tree, present, 0U);
+    GHashTableIter iter;
+    gpointer key = NULL;
+    g_hash_table_iter_init(&iter, state->preview_generations);
+    while (g_hash_table_iter_next(&iter, &key, NULL)) {
+        if (g_hash_table_contains(present, key)) continue;
+        guint32 window_id = GPOINTER_TO_UINT(key);
+        preview_cache_invalidate(state->preview_cache, window_id);
+        forget_preview_image(state, key);
+        g_hash_table_remove(state->preview_images, key);
+        g_hash_table_iter_remove(&iter);
+    }
+    g_hash_table_iter_init(&iter, present);
+    while (g_hash_table_iter_next(&iter, &key, NULL)) {
+        if (g_hash_table_contains(state->preview_generations, key)) continue;
+        guint64 *generation = g_try_new(guint64, 1);
+        if (!generation) continue;
+        state->next_preview_generation++;
+        if (!state->next_preview_generation)
+            state->next_preview_generation++;
+        *generation = state->next_preview_generation;
+        g_hash_table_insert(state->preview_generations, key, generation);
+    }
+    g_hash_table_unref(present);
+}
+
+static void reconcile_preview_visibility(struct app_state *state)
+{
+    GHashTableIter iter;
+    gpointer key = NULL;
+    gpointer value = NULL;
+    g_hash_table_iter_init(&iter, state->preview_generations);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+        guint32 window_id = GPOINTER_TO_UINT(key);
+        const struct preview_cache_entry *entry = preview_cache_lookup(
+            state->preview_cache, window_id);
+        if (!entry || entry->generation != *(guint64 *)value) continue;
+        const gchar *workspace_name = NULL;
+        gboolean found = find_window_workspace_name(state->tree, window_id,
+            NULL, 0U, &workspace_name);
+        gboolean visible = found && workspace_name &&
+            g_hash_table_contains(state->visible_workspaces, workspace_name);
+        (void)preview_cache_set_visibility(state->preview_cache,
+            window_id, *(guint64 *)value, visible);
+    }
+}
+
+static guint64 *preview_generation(struct app_state *state, guint32 window_id)
+{
+    return state && state->preview_generations
+        ? g_hash_table_lookup(state->preview_generations,
+                              GUINT_TO_POINTER(window_id)) : NULL;
+}
+
+static void preview_capture_done(GObject *source, GAsyncResult *result,
+                                 gpointer user_data);
+static void request_preview(struct app_state *state, guint32 window_id,
+                            gboolean force_refresh);
+static gboolean preview_damage_ready(gint fd, GIOCondition condition,
+                                     gpointer user_data);
+static gboolean preview_damage_drain_idle(gpointer user_data);
+
+static gboolean find_window_workspace_name(
+    const struct i3_tree_node *node, guint32 window_id,
+    const gchar *workspace_name, guint depth, const gchar **result)
+{
+    if (!node || depth > I3_TREE_MAX_DEPTH) return FALSE;
+    if (g_strcmp0(node->type, "workspace") == 0)
+        workspace_name = node->name;
+    if (node->window_id == window_id && window_id != 0U) {
+        if (result) *result = workspace_name;
+        return TRUE;
+    }
+    GPtrArray *arrays[] = {(GPtrArray *)node->nodes,
+                           (GPtrArray *)node->floating_nodes};
+    for (guint a = 0; a < G_N_ELEMENTS(arrays); a++) {
+        for (guint i = 0; arrays[a] && i < arrays[a]->len; i++) {
+            if (find_window_workspace_name(g_ptr_array_index(arrays[a], i),
+                    window_id, workspace_name, depth + 1U, result))
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static gboolean preview_window_visible(struct app_state *state,
+                                       guint32 window_id)
+{
+    const gchar *workspace_name = NULL;
+    return state && state->visible_workspaces &&
+        find_window_workspace_name(state->tree, window_id, NULL, 0U,
+                                   &workspace_name) && workspace_name &&
+        g_hash_table_contains(state->visible_workspaces, workspace_name);
+}
+
+static void reconcile_damage_watches(struct app_state *state)
+{
+    if (!state || !state->damage_watches) return;
+    GHashTableIter iter;
+    gpointer key = NULL;
+    gpointer value = NULL;
+    g_hash_table_iter_init(&iter, state->damage_watches);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+        struct preview_damage_watch *watch = value;
+        guint64 *generation = preview_generation(state, watch->window_id);
+        if (generation && *generation == watch->generation &&
+            preview_window_visible(state, watch->window_id)) continue;
+        if (state->damage_connection) {
+            preview_x11_destroy_damage(state->damage_connection,
+                                       watch->damage);
+            uint32_t event_mask = 0U;
+            (void)xcb_change_window_attributes(state->damage_connection,
+                watch->window_id, XCB_CW_EVENT_MASK, &event_mask);
+            (void)xcb_flush(state->damage_connection);
+        }
+        g_hash_table_iter_remove(&iter);
+    }
+}
+
+static void update_visible_workspaces(struct app_state *state,
+                                      const GPtrArray *workspaces)
+{
+    if (!state || !state->visible_workspaces) return;
+    g_hash_table_remove_all(state->visible_workspaces);
+    for (guint i = 0; workspaces && i < workspaces->len; i++) {
+        const struct i3_workspace *workspace = g_ptr_array_index(
+            (GPtrArray *)workspaces, i);
+        if (!workspace->visible || !workspace->name) continue;
+        gchar *name = try_strdup(workspace->name);
+        if (name) g_hash_table_add(state->visible_workspaces, name);
+    }
+}
+
+static struct preview_damage_watch *damage_watch_for_window(
+    struct app_state *state, guint32 window_id)
+{
+    return state && state->damage_watches
+        ? g_hash_table_lookup(state->damage_watches,
+                              GUINT_TO_POINTER(window_id)) : NULL;
+}
+
+static void stop_damage_watch(struct app_state *state, guint32 window_id)
+{
+    struct preview_damage_watch *watch = damage_watch_for_window(state,
+                                                                  window_id);
+    if (!watch) return;
+    if (state->damage_connection)
+        preview_x11_destroy_damage(state->damage_connection, watch->damage);
+    if (state->damage_connection) {
+        uint32_t event_mask = 0U;
+        (void)xcb_change_window_attributes(state->damage_connection,
+            window_id, XCB_CW_EVENT_MASK, &event_mask);
+        (void)xcb_flush(state->damage_connection);
+    }
+    g_hash_table_remove(state->damage_watches, GUINT_TO_POINTER(window_id));
+}
+
+static void start_damage_watch(struct app_state *state, guint32 window_id,
+                               guint64 generation, guint width, guint height)
+{
+    if (!state || !state->damage_connection || !state->damage_source ||
+        !state->damage_watches ||
+        g_hash_table_contains(state->damage_watches,
+                              GUINT_TO_POINTER(window_id)) ||
+        g_hash_table_size(state->damage_watches) >= 128U ||
+        !preview_window_visible(state, window_id)) return;
+    struct preview_damage_watch *watch = g_try_new0(
+        struct preview_damage_watch, 1);
+    if (!watch) return;
+    GError *error = NULL;
+    uint32_t event_mask = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+    xcb_generic_error_t *select_error = xcb_request_check(
+        state->damage_connection,
+        xcb_change_window_attributes_checked(state->damage_connection,
+            window_id, XCB_CW_EVENT_MASK, &event_mask));
+    if (select_error) {
+        free(select_error);
+        g_free(watch);
+        return;
+    }
+    if (!preview_x11_create_visible_damage(state->damage_connection,
+            window_id, &watch->damage, &error)) {
+        g_clear_error(&error);
+        event_mask = 0U;
+        (void)xcb_change_window_attributes(state->damage_connection,
+            window_id, XCB_CW_EVENT_MASK, &event_mask);
+        (void)xcb_flush(state->damage_connection);
+        g_free(watch);
+        return;
+    }
+    if (!preview_x11_ack_damage(state->damage_connection, watch->damage,
+                                &error)) {
+        g_clear_error(&error);
+        preview_x11_destroy_damage(state->damage_connection, watch->damage);
+        event_mask = 0U;
+        (void)xcb_change_window_attributes(state->damage_connection,
+            window_id, XCB_CW_EVENT_MASK, &event_mask);
+        (void)xcb_flush(state->damage_connection);
+        g_free(watch);
+        return;
+    }
+    xcb_generic_event_t *queued = NULL;
+    while ((queued = xcb_poll_for_queued_event(state->damage_connection)))
+        free(queued);
+    watch->window_id = window_id;
+    watch->generation = generation;
+    watch->width = width;
+    watch->height = height;
+    g_hash_table_insert(state->damage_watches,
+                        GUINT_TO_POINTER(window_id), watch);
+    xcb_flush(state->damage_connection);
+    g_debug("watching visible X11 window %u for damage", window_id);
+}
+
+static gboolean preview_damage_ready(gint fd, GIOCondition condition,
+                                     gpointer user_data)
+{
+    (void)fd;
+    struct app_state *state = user_data;
+    if (!state || state->closed || !state->damage_connection ||
+        (condition & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)) ||
+        xcb_connection_has_error(state->damage_connection)) {
+        if (state) {
+            state->damage_source = 0U;
+            g_debug("XDamage preview stream is unavailable; keeping cached thumbnails");
+        }
+        return G_SOURCE_REMOVE;
+    }
+    g_debug("XDamage source became readable (condition=0x%x)", condition);
+    guint count = 0U;
+    for (; count < 32U; count++) {
+        xcb_generic_event_t *generic = xcb_poll_for_event(
+            state->damage_connection);
+        if (!generic) break;
+        guint8 response = generic->response_type & 0x7fU;
+        if (response == XCB_CONFIGURE_NOTIFY) {
+            xcb_configure_notify_event_t *configure =
+                (xcb_configure_notify_event_t *)generic;
+            struct preview_damage_watch *watch = damage_watch_for_window(
+                state, configure->window);
+            if (watch && (watch->width != configure->width ||
+                          watch->height != configure->height)) {
+                guint64 *generation = preview_generation(state,
+                                                          watch->window_id);
+                if (generation && *generation == watch->generation &&
+                    preview_window_visible(state, watch->window_id)) {
+                    watch->width = configure->width;
+                    watch->height = configure->height;
+                    preview_cache_resize(state->preview_cache,
+                        watch->window_id, watch->generation, watch->width,
+                        watch->height);
+                    gpointer key = GUINT_TO_POINTER(watch->window_id);
+                    forget_preview_image(state, key);
+                    g_hash_table_remove(state->preview_images, key);
+                    queue_miniature_draws(state->workspace_list);
+                    watch->dirty = TRUE;
+                    if (!g_hash_table_contains(state->preview_inflight, key))
+                        request_preview(state, watch->window_id, TRUE);
+                }
+            }
+        } else if (response == XCB_DESTROY_NOTIFY) {
+            xcb_destroy_notify_event_t *destroy =
+                (xcb_destroy_notify_event_t *)generic;
+            struct preview_damage_watch *watch = damage_watch_for_window(
+                state, destroy->window);
+            if (watch) {
+                preview_x11_destroy_damage(state->damage_connection,
+                                           watch->damage);
+                g_hash_table_remove(state->damage_watches,
+                    GUINT_TO_POINTER(destroy->window));
+            }
+        } else if (response == (guint8)(state->damage_event_base +
+                                 XCB_DAMAGE_NOTIFY)) {
+            xcb_damage_notify_event_t *event =
+                (xcb_damage_notify_event_t *)generic;
+            GHashTableIter iter;
+            gpointer key = NULL;
+            gpointer value = NULL;
+            g_hash_table_iter_init(&iter, state->damage_watches);
+            while (g_hash_table_iter_next(&iter, &key, &value)) {
+                struct preview_damage_watch *watch = value;
+                if (watch->damage != event->damage) continue;
+                guint64 *generation = preview_generation(state,
+                                                          watch->window_id);
+                if (!generation || *generation != watch->generation ||
+                    !preview_window_visible(state, watch->window_id)) {
+                    if (generation)
+                        stop_damage_watch(state, watch->window_id);
+                    else {
+                        preview_x11_destroy_damage(state->damage_connection,
+                                                   watch->damage);
+                        g_hash_table_remove(state->damage_watches,
+                            GUINT_TO_POINTER(watch->window_id));
+                    }
+                    break;
+                }
+                watch->dirty = TRUE;
+                g_debug("damage notification for visible X11 window %u",
+                        watch->window_id);
+                /* Subtract asynchronously; the XCB fd callback must stay
+                 * nonblocking and coalesce notifications while capture runs. */
+                xcb_damage_subtract(state->damage_connection, watch->damage,
+                                    XCB_NONE, XCB_NONE);
+                if (!g_hash_table_contains(state->preview_inflight,
+                        GUINT_TO_POINTER(watch->window_id)))
+                    request_preview(state, watch->window_id, TRUE);
+                break;
+            }
+        }
+        free(generic);
+    }
+    xcb_flush(state->damage_connection);
+    if (count == 32U && !state->damage_idle_source)
+        state->damage_idle_source = g_idle_add(preview_damage_drain_idle,
+                                               state);
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean preview_damage_drain_idle(gpointer user_data)
+{
+    struct app_state *state = user_data;
+    if (!state) return G_SOURCE_REMOVE;
+    state->damage_idle_source = 0U;
+    if (state->closed || !state->damage_connection)
+        return G_SOURCE_REMOVE;
+    (void)preview_damage_ready(xcb_get_file_descriptor(
+        state->damage_connection), G_IO_IN, state);
+    return G_SOURCE_REMOVE;
+}
+
+static void request_preview(struct app_state *state, guint32 window_id,
+                            gboolean force_refresh)
+{
+    guint64 *generation = preview_generation(state, window_id);
+    if (!state || state->closed || !generation || !*generation ||
+        state->outstanding_previews >= 4U ||
+        g_hash_table_contains(state->preview_inflight,
+                              GUINT_TO_POINTER(window_id))) return;
+    const struct preview_cache_entry *entry = preview_cache_lookup(
+        state->preview_cache, window_id);
+    if (!force_refresh && entry && entry->generation == *generation &&
+        entry->state == PREVIEW_CACHE_LIVE) return;
+    struct preview_capture_context *context = g_try_new0(
+        struct preview_capture_context, 1);
+    if (!context) return;
+    context->window = g_object_ref(state->window);
+    context->window_id = window_id;
+    context->generation = *generation;
+    g_hash_table_add(state->preview_inflight, GUINT_TO_POINTER(window_id));
+    state->outstanding_previews++;
+    struct preview_damage_watch *watch = damage_watch_for_window(state,
+                                                                  window_id);
+    if (watch) watch->dirty = FALSE;
+    preview_provider_capture_visible_async(NULL, window_id, *generation,
+        state->preview_cancellable, preview_capture_done, context);
+}
+
+static void request_visible_previews(struct app_state *state,
+                                     const GPtrArray *workspaces)
+{
+    guint requested = 0;
+    for (guint i = 0; workspaces && i < workspaces->len && requested < 4U; i++) {
+        const struct i3_workspace *workspace = g_ptr_array_index(
+            (GPtrArray *)workspaces, i);
+        if (!workspace->visible || !workspace->name) continue;
+        struct i3_tree_node *node = find_workspace(state->tree,
+                                                    workspace->name, 0U);
+        struct i3_layout *layout = node
+            ? i3_layout_build(node, I3_LAYOUT_MAX_CELLS, NULL) : NULL;
+        if (!layout) continue;
+        for (guint n = 0; n < layout->cells->len && requested < 4U; n++) {
+            const struct i3_layout_cell *cell = g_ptr_array_index(
+                layout->cells, n);
+            if (!cell->window_id || g_strcmp0(cell->name, "MacOverview") == 0)
+                continue;
+            guint64 *generation = preview_generation(state, cell->window_id);
+            if (!generation || !*generation) continue;
+            gboolean already_inflight = g_hash_table_contains(
+                state->preview_inflight, GUINT_TO_POINTER(cell->window_id));
+            const struct preview_cache_entry *entry = preview_cache_lookup(
+                state->preview_cache, cell->window_id);
+            if (!already_inflight && (!entry ||
+                entry->generation != *generation ||
+                entry->state != PREVIEW_CACHE_LIVE)) {
+                request_preview(state, cell->window_id, FALSE);
+                if (g_hash_table_contains(state->preview_inflight,
+                        GUINT_TO_POINTER(cell->window_id))) requested++;
+            }
+        }
+        i3_layout_free(layout);
+    }
+}
+
+static void preview_capture_done(GObject *source, GAsyncResult *result,
+                                 gpointer user_data)
+{
+    (void)source;
+    struct preview_capture_context *context = user_data;
+    struct app_state *state = g_object_get_data(G_OBJECT(context->window),
+                                                 "macoverview-state");
+    if (!state) goto done;
+    g_hash_table_remove(state->preview_inflight,
+                        GUINT_TO_POINTER(context->window_id));
+    if (state->outstanding_previews) state->outstanding_previews--;
+    guint64 *current_generation = preview_generation(state,
+                                                      context->window_id);
+    if (!state->closed && current_generation &&
+        *current_generation == context->generation) {
+        gboolean visible = preview_window_visible(state,
+                                                  context->window_id);
+        g_debug("preview completion for X11 window %u: present=%d workspace-visible=%d",
+                context->window_id, current_generation != NULL, visible);
+        GError *error = NULL;
+        gboolean stored = preview_provider_capture_visible_store_finish(
+            state->preview_cache, result, context->window_id,
+            context->generation, visible, &error);
+        if (stored) {
+            const struct preview_cache_entry *entry = preview_cache_lookup(
+                state->preview_cache, context->window_id);
+            cairo_surface_t *surface = preview_surface_new(entry);
+            if (surface) {
+                struct preview_image *image = g_try_new0(
+                    struct preview_image, 1);
+                if (image) {
+                    image->generation = context->generation;
+                    image->surface = surface;
+                    remember_preview_image(state,
+                        GUINT_TO_POINTER(context->window_id), image);
+                    g_debug("preview capture stored for X11 window %u (%ux%u, %s)",
+                        context->window_id, entry->width, entry->height,
+                        entry->state == PREVIEW_CACHE_CACHED ? "cached" : "live");
+                    if (visible)
+                        start_damage_watch(state, context->window_id,
+                            context->generation, entry->width, entry->height);
+                } else {
+                    cairo_surface_destroy(surface);
+                }
+            }
+            queue_miniature_draws(state->workspace_list);
+        }
+        g_clear_error(&error);
+    } else {
+        guint32 captured_id = 0U;
+        guint64 captured_generation = 0U;
+        guint width = 0U;
+        guint height = 0U;
+        GError *error = NULL;
+        GBytes *pixels = preview_provider_capture_visible_finish(result,
+            &captured_id, &captured_generation, &width, &height, &error);
+        g_clear_pointer(&pixels, g_bytes_unref);
+        g_clear_error(&error);
+    }
+    guint64 *current = preview_generation(state, context->window_id);
+    struct preview_damage_watch *watch = damage_watch_for_window(state,
+                                                                  context->window_id);
+    if (!state->closed && current && *current == context->generation &&
+        watch && watch->dirty && preview_window_visible(state,
+                                                         context->window_id))
+        request_preview(state, context->window_id, TRUE);
+    if (!state->closed && current && *current != context->generation) {
+        if (preview_window_visible(state, context->window_id))
+            request_preview(state, context->window_id, TRUE);
+    }
+done:
+    g_object_unref(context->window);
+    g_free(context);
+}
+#endif
+
 static void draw_workspace(GtkDrawingArea *drawing, cairo_t *cr, int width,
                            int height, gpointer user_data)
 {
@@ -242,10 +853,43 @@ static void draw_workspace(GtkDrawingArea *drawing, cairo_t *cr, int width,
         gdouble cell_width = cell->width * x_scale;
         gdouble cell_height = cell->height * y_scale;
         if (cell_width < 2 || cell_height < 2) continue;
+#ifdef HAVE_PREVIEW_PROVIDER
+        const struct preview_cache_entry *entry = cell->window_id
+            ? preview_cache_lookup(view->state->preview_cache, cell->window_id)
+            : NULL;
+        struct preview_image *image = cell->window_id
+            ? g_hash_table_lookup(view->state->preview_images,
+                                  GUINT_TO_POINTER(cell->window_id)) : NULL;
+        gboolean has_preview = entry && image && image->surface &&
+            image->generation == entry->generation &&
+            (entry->state == PREVIEW_CACHE_LIVE ||
+             entry->state == PREVIEW_CACHE_CACHED);
+        if (has_preview) {
+            gint image_width = cairo_image_surface_get_width(image->surface);
+            gint image_height = cairo_image_surface_get_height(image->surface);
+            cairo_save(cr);
+            cairo_rectangle(cr, x + 2, y + 2, cell_width - 4,
+                            cell_height - 4);
+            cairo_clip(cr);
+            cairo_translate(cr, x + 2, y + 2);
+            cairo_scale(cr, (cell_width - 4) / image_width,
+                        (cell_height - 4) / image_height);
+            cairo_set_source_surface(cr, image->surface, 0, 0);
+            cairo_paint(cr);
+            cairo_restore(cr);
+            g_debug("drew %s GTK thumbnail for X11 window %u",
+                entry->state == PREVIEW_CACHE_CACHED ? "cached" : "live",
+                cell->window_id);
+        } else
+#endif
+        {
+            cairo_rectangle(cr, x + 2, y + 2, cell_width - 4,
+                            cell_height - 4);
+            if (foreground > 0.5) cairo_set_source_rgb(cr, 0.28, 0.32, 0.38);
+            else cairo_set_source_rgb(cr, 0.87, 0.89, 0.92);
+            cairo_fill(cr);
+        }
         cairo_rectangle(cr, x + 2, y + 2, cell_width - 4, cell_height - 4);
-        if (foreground > 0.5) cairo_set_source_rgb(cr, 0.28, 0.32, 0.38);
-        else cairo_set_source_rgb(cr, 0.87, 0.89, 0.92);
-        cairo_fill_preserve(cr);
         cairo_set_line_width(cr, cell->focused ? 3.0 : 1.0);
         if (cell->focused) cairo_set_source_rgb(cr, 0.20, 0.48, 0.88);
         else if (foreground > 0.5) cairo_set_source_rgb(cr, 0.64, 0.68, 0.74);
@@ -404,6 +1048,38 @@ static void app_state_free(gpointer data)
     struct app_state *state = data;
     if (!state) return;
     i3_tree_node_free(state->tree);
+#ifdef HAVE_PREVIEW_PROVIDER
+    if (state->damage_source) {
+        g_source_remove(state->damage_source);
+        state->damage_source = 0U;
+    }
+    if (state->damage_idle_source) {
+        g_source_remove(state->damage_idle_source);
+        state->damage_idle_source = 0U;
+    }
+    if (state->damage_connection && state->damage_watches) {
+        GHashTableIter damage_iter;
+        gpointer damage_value = NULL;
+        g_hash_table_iter_init(&damage_iter, state->damage_watches);
+        while (g_hash_table_iter_next(&damage_iter, NULL, &damage_value)) {
+            struct preview_damage_watch *watch = damage_value;
+            preview_x11_destroy_damage(state->damage_connection,
+                                       watch->damage);
+        }
+    }
+    g_clear_pointer(&state->damage_watches, g_hash_table_unref);
+    if (state->damage_connection) {
+        xcb_disconnect(state->damage_connection);
+        state->damage_connection = NULL;
+    }
+    g_clear_object(&state->preview_cancellable);
+    g_clear_pointer(&state->preview_cache, preview_cache_free);
+    g_clear_pointer(&state->preview_generations, g_hash_table_unref);
+    g_clear_pointer(&state->visible_workspaces, g_hash_table_unref);
+    g_clear_pointer(&state->preview_inflight, g_hash_table_unref);
+    g_clear_pointer(&state->preview_images, g_hash_table_unref);
+    g_clear_pointer(&state->preview_image_order, g_queue_free);
+#endif
     g_free(state);
 }
 
@@ -419,6 +1095,14 @@ static void snapshot_received(const struct i3_tree_node *tree,
     }
     i3_tree_node_free(state->tree);
     state->tree = new_tree;
+#ifdef HAVE_PREVIEW_PROVIDER
+    if (state->preview_cache) {
+        update_visible_workspaces(state, workspaces);
+        reconcile_preview_generations(state);
+        reconcile_preview_visibility(state);
+        reconcile_damage_watches(state);
+    }
+#endif
     GtkStringList *move_names = gtk_string_list_new(NULL);
     guint default_target = GTK_INVALID_LIST_POSITION;
     for (guint i = 0; i < workspaces->len; i++) {
@@ -487,6 +1171,7 @@ static void snapshot_received(const struct i3_tree_node *tree,
                     struct node_focus_data *focus = g_try_malloc0(sizeof(*focus));
                     if (!focus) continue;
                     focus->node_id = cell->node_id;
+                    focus->window_id = cell->window_id;
                     focus->name = display_name(cell->name);
                     if (!focus->name) {
                         g_free(focus);
@@ -573,6 +1258,9 @@ static void snapshot_received(const struct i3_tree_node *tree,
         gtk_list_box_append(GTK_LIST_BOX(state->workspace_list), empty);
     }
     gtk_list_box_invalidate_filter(GTK_LIST_BOX(state->workspace_list));
+#ifdef HAVE_PREVIEW_PROVIDER
+    if (state->preview_cache) request_visible_previews(state, workspaces);
+#endif
     set_status(state, "Connected to i3 · workspace data is current");
 }
 
@@ -831,6 +1519,18 @@ static gboolean close_requested(GtkWindow *window, gpointer user_data)
     (void)window;
     struct app_state *state = user_data;
     state->closed = TRUE;
+#ifdef HAVE_PREVIEW_PROVIDER
+    if (state->preview_cancellable)
+        g_cancellable_cancel(state->preview_cancellable);
+    if (state->damage_source) {
+        g_source_remove(state->damage_source);
+        state->damage_source = 0U;
+    }
+    if (state->damage_idle_source) {
+        g_source_remove(state->damage_idle_source);
+        state->damage_idle_source = 0U;
+    }
+#endif
     if (state->session) {
         i3_workspace_session_free(state->session);
         state->session = NULL;
@@ -847,6 +1547,41 @@ static void activate(GtkApplication *application, gpointer user_data)
 
     struct app_state *state = g_new0(struct app_state, 1);
     state->window = GTK_WINDOW(window);
+#ifdef HAVE_PREVIEW_PROVIDER
+    state->preview_cache = preview_cache_new();
+    state->preview_cancellable = g_cancellable_new();
+    state->preview_generations = g_hash_table_new_full(g_direct_hash,
+        g_direct_equal, NULL, g_free);
+    state->visible_workspaces = g_hash_table_new_full(g_str_hash,
+        g_str_equal, g_free, NULL);
+    state->preview_inflight = g_hash_table_new(g_direct_hash, g_direct_equal);
+    state->preview_images = g_hash_table_new_full(g_direct_hash,
+        g_direct_equal, NULL, preview_image_free);
+    state->preview_image_order = g_queue_new();
+    state->damage_watches = g_hash_table_new_full(g_direct_hash,
+        g_direct_equal, NULL, g_free);
+    int screen_number = 0;
+    state->damage_connection = xcb_connect(NULL, &screen_number);
+    (void)screen_number;
+    if (state->damage_connection &&
+        !xcb_connection_has_error(state->damage_connection)) {
+        const xcb_query_extension_reply_t *damage_extension =
+            xcb_get_extension_data(state->damage_connection, &xcb_damage_id);
+        gint damage_fd = xcb_get_file_descriptor(state->damage_connection);
+        if (damage_extension && damage_extension->present && damage_fd >= 0) {
+            state->damage_event_base = damage_extension->first_event;
+            state->damage_source = g_unix_fd_add(damage_fd,
+                G_IO_IN | G_IO_HUP | G_IO_ERR | G_IO_NVAL,
+                preview_damage_ready, state);
+        } else {
+            xcb_disconnect(state->damage_connection);
+            state->damage_connection = NULL;
+        }
+    } else if (state->damage_connection) {
+        xcb_disconnect(state->damage_connection);
+        state->damage_connection = NULL;
+    }
+#endif
     g_object_set_data_full(G_OBJECT(window), "macoverview-state", state,
                            app_state_free);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);

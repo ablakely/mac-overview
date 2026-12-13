@@ -24,7 +24,7 @@ static void test_absolute_geometry_and_floating(void)
         "{\"id\":10,\"type\":\"workspace\",\"name\":\"1: main\","
         "\"layout\":\"splith\",\"rect\":{\"x\":100,\"y\":50,"
         "\"width\":400,\"height\":200},\"nodes\":["
-        "{\"id\":11,\"type\":\"con\",\"name\":\"left\",\"focused\":true,"
+        "{\"id\":11,\"type\":\"con\",\"name\":\"left\",\"window\":234567,\"focused\":true,"
         "\"rect\":{\"x\":100,\"y\":50,\"width\":200,\"height\":200}},"
         "{\"id\":12,\"type\":\"con\",\"name\":\"right\","
         "\"rect\":{\"x\":300,\"y\":50,\"width\":200,\"height\":200}}],"
@@ -44,6 +44,7 @@ static void test_absolute_geometry_and_floating(void)
     assert_near(floating->x, 0.625); assert_near(floating->y, 0.125);
     assert_near(floating->width, 0.25); assert_near(floating->height, 0.5);
     g_assert_true(left->focused);
+    g_assert_cmpuint(left->window_id, ==, 234567);
     g_assert_true(floating->floating);
     g_assert_cmpstr(right->name, ==, "right");
     /* Coordinates match the GTK drawing area's eight-pixel inset. The

@@ -1,10 +1,57 @@
 #include "preview_x11.h"
+#include "preview_provider.h"
 
 #include <xcb/composite.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+
+static void paint_window(xcb_connection_t *connection, xcb_window_t window,
+                         uint32_t color, int16_t x, int16_t y);
+
+struct async_capture_result {
+    GMainLoop *loop;
+    GBytes *pixels;
+    guint32 window_id;
+    guint64 generation;
+    guint width;
+    guint height;
+    GError *error;
+};
+
+static void async_capture_done(GObject *source, GAsyncResult *result,
+                               gpointer user_data)
+{
+    (void)source;
+    struct async_capture_result *capture = user_data;
+    capture->pixels = preview_provider_capture_visible_finish(result,
+        &capture->window_id, &capture->generation, &capture->width,
+        &capture->height, &capture->error);
+    g_main_loop_quit(capture->loop);
+}
+
+struct async_store_result {
+    GMainLoop *loop;
+    struct preview_cache *cache;
+    guint32 current_window_id;
+    guint64 current_generation;
+    gboolean currently_visible;
+    gboolean stored;
+    GError *error;
+};
+
+static void async_store_done(GObject *source, GAsyncResult *result,
+                             gpointer user_data)
+{
+    (void)source;
+    struct async_store_result *capture = user_data;
+    capture->stored = preview_provider_capture_visible_store_finish(
+        capture->cache, result, capture->current_window_id,
+        capture->current_generation, capture->currently_visible,
+        &capture->error);
+    g_main_loop_quit(capture->loop);
+}
 
 static int run_fixture(void)
 {
@@ -41,6 +88,36 @@ static int run_fixture(void)
     g_print("%u\n", window);
     fflush(stdout);
     for (;;) pause();
+}
+
+static int resize_fixture_window(xcb_window_t window)
+{
+    xcb_connection_t *connection = xcb_connect(NULL, NULL);
+    if (!connection || xcb_connection_has_error(connection)) {
+        if (connection) xcb_disconnect(connection);
+        return 3;
+    }
+    uint32_t dimensions[] = {800U, 600U};
+    xcb_configure_window(connection, window,
+        XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, dimensions);
+    xcb_get_input_focus_reply_t *reply = xcb_get_input_focus_reply(connection,
+        xcb_get_input_focus(connection), NULL);
+    gboolean synchronized = reply != NULL;
+    free(reply);
+    xcb_disconnect(connection);
+    return synchronized ? 0 : 1;
+}
+
+static int repaint_fixture_window(xcb_window_t window)
+{
+    xcb_connection_t *connection = xcb_connect(NULL, NULL);
+    if (!connection || xcb_connection_has_error(connection)) {
+        if (connection) xcb_disconnect(connection);
+        return 3;
+    }
+    paint_window(connection, window, 0x000000ffU, 24, 24);
+    xcb_disconnect(connection);
+    return 0;
 }
 
 static int test_visible(xcb_window_t client)
@@ -90,6 +167,168 @@ static int test_visible(xcb_window_t client)
             shared->width, shared->height, offset_x, offset_y);
     free(shared);
     xcb_disconnect(second);
+
+    paint_window(connection, client, 0x00ff0000, 0, 0);
+    struct preview_cache *cache = preview_cache_new();
+    if (!cache || !preview_provider_capture_visible(cache, connection, client,
+            client, 1, &error)) {
+        g_printerr("visible pixel capture/cache failed: %s\n",
+                   error ? error->message : "unknown error");
+        g_clear_error(&error);
+        preview_cache_free(cache);
+        xcb_free_pixmap(connection, pixmap);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    const struct preview_cache_entry *entry = preview_cache_lookup(cache, client);
+    gsize length = 0;
+    const guint8 *rgba = entry
+        ? g_bytes_get_data(entry->pixels, &length) : NULL;
+    xcb_get_geometry_reply_t *client_geometry = xcb_get_geometry_reply(
+        connection, xcb_get_geometry(connection, client), NULL);
+    if (!entry || entry->state != PREVIEW_CACHE_LIVE || !client_geometry ||
+        entry->width != client_geometry->width ||
+        entry->height != client_geometry->height || !rgba ||
+        length != (gsize)entry->width * entry->height * 4U || rgba[0] < 250U ||
+        rgba[1] > 4U || rgba[2] > 4U || rgba[3] != 255U) {
+        g_printerr("captured crop/pixel mismatch: %ux%u, %zu bytes\n",
+            entry ? entry->width : 0U, entry ? entry->height : 0U, length);
+        free(client_geometry);
+        preview_cache_free(cache);
+        xcb_free_pixmap(connection, pixmap);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    struct async_capture_result async = {
+        .loop = g_main_loop_new(NULL, FALSE)
+    };
+    if (!async.loop) {
+        g_printerr("could not allocate async capture loop\n");
+        free(client_geometry);
+        preview_cache_free(cache);
+        xcb_free_pixmap(connection, pixmap);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    preview_provider_capture_visible_async(NULL, client, 17U, NULL,
+        async_capture_done, &async);
+    g_main_loop_run(async.loop);
+    if (!async.pixels || async.window_id != client ||
+        async.generation != 17U || async.width != client_geometry->width ||
+        async.height != client_geometry->height) {
+        g_printerr("asynchronous visible capture failed: %s\n",
+            async.error ? async.error->message : "dimensions or pixels missing");
+        g_clear_pointer(&async.pixels, g_bytes_unref);
+        g_clear_error(&async.error);
+        g_main_loop_unref(async.loop);
+        free(client_geometry);
+        preview_cache_free(cache);
+        xcb_free_pixmap(connection, pixmap);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    g_print("asynchronous visible capture returned owned pixels\n");
+    g_bytes_unref(async.pixels);
+    g_clear_error(&async.error);
+    g_main_loop_unref(async.loop);
+
+    struct preview_cache *async_cache = preview_cache_new();
+    struct async_store_result stored = {
+        .loop = g_main_loop_new(NULL, FALSE),
+        .cache = async_cache,
+        .current_window_id = client,
+        .current_generation = 18U,
+        .currently_visible = TRUE
+    };
+    if (!async_cache || !stored.loop) {
+        g_printerr("could not allocate async preview cache fixture\n");
+        g_clear_pointer(&stored.loop, g_main_loop_unref);
+        preview_cache_free(async_cache);
+        free(client_geometry);
+        preview_cache_free(cache);
+        xcb_free_pixmap(connection, pixmap);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    preview_provider_capture_visible_async(NULL, client, 18U, NULL,
+        async_store_done, &stored);
+    g_main_loop_run(stored.loop);
+    const struct preview_cache_entry *async_entry =
+        preview_cache_lookup(async_cache, client);
+    if (!stored.stored || stored.error || !async_entry ||
+        async_entry->generation != 18U ||
+        async_entry->state != PREVIEW_CACHE_LIVE) {
+        g_printerr("async capture could not be stored: %s\n",
+            stored.error ? stored.error->message : "missing live cache entry");
+        g_clear_error(&stored.error);
+        g_main_loop_unref(stored.loop);
+        preview_cache_free(async_cache);
+        free(client_geometry);
+        preview_cache_free(cache);
+        xcb_free_pixmap(connection, pixmap);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    stored.stored = FALSE;
+    stored.currently_visible = FALSE;
+    preview_provider_capture_visible_async(NULL, client, 18U, NULL,
+        async_store_done, &stored);
+    g_main_loop_run(stored.loop);
+    async_entry = preview_cache_lookup(async_cache, client);
+    if (!stored.stored || stored.error || !async_entry ||
+        async_entry->generation != 18U ||
+        async_entry->state != PREVIEW_CACHE_CACHED || !async_entry->pixels) {
+        g_printerr("capture completed after visibility loss was not cached\n");
+        g_clear_error(&stored.error);
+        g_main_loop_unref(stored.loop);
+        preview_cache_free(async_cache);
+        free(client_geometry);
+        preview_cache_free(cache);
+        xcb_free_pixmap(connection, pixmap);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    GBytes *current_pixels = g_bytes_ref(async_entry->pixels);
+    stored.stored = FALSE;
+    stored.currently_visible = TRUE;
+    stored.current_generation = 18U;
+    preview_provider_capture_visible_async(NULL, client, 17U, NULL,
+        async_store_done, &stored);
+    g_main_loop_run(stored.loop);
+    async_entry = preview_cache_lookup(async_cache, client);
+    if (stored.stored || !stored.error ||
+        stored.error->domain != PREVIEW_X11_ERROR ||
+        stored.error->code != PREVIEW_X11_ERROR_STALE || !async_entry ||
+        async_entry->generation != 18U ||
+        async_entry->pixels != current_pixels) {
+        g_printerr("stale asynchronous result changed the current preview\n");
+        g_clear_error(&stored.error);
+        g_bytes_unref(current_pixels);
+        g_main_loop_unref(stored.loop);
+        preview_cache_free(async_cache);
+        free(client_geometry);
+        preview_cache_free(cache);
+        xcb_free_pixmap(connection, pixmap);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    g_print("async captures are generation-checked and hidden completions are cached\n");
+    g_clear_error(&stored.error);
+    g_bytes_unref(current_pixels);
+    g_main_loop_unref(stored.loop);
+    preview_cache_free(async_cache);
+    free(client_geometry);
+    if (!preview_cache_set_visibility(cache, client, 1, FALSE) ||
+        preview_cache_lookup(cache, client)->state != PREVIEW_CACHE_CACHED ||
+        preview_cache_lookup(cache, client)->pixels == NULL) {
+        g_printerr("captured preview was not retained as a hidden snapshot\n");
+        preview_cache_free(cache);
+        xcb_free_pixmap(connection, pixmap);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    g_print("visible client crop copied to bounded cache and retained when hidden\n");
+    preview_cache_free(cache);
     xcb_free_pixmap(connection, pixmap);
     xcb_disconnect(connection);
     return 0;
@@ -114,6 +353,47 @@ static int test_hidden(xcb_window_t client)
         xcb_disconnect(connection);
         return 1;
     }
+    g_clear_error(&error);
+    struct preview_cache *cache = preview_cache_new();
+    gboolean cached = cache && preview_provider_capture_visible(cache,
+        connection, client, client, 1, &error);
+    if (cached || !error || error->domain != PREVIEW_X11_ERROR ||
+        error->code != PREVIEW_X11_ERROR_NOT_VISIBLE ||
+        preview_cache_lookup(cache, client) != NULL) {
+        g_printerr("hidden-window provider created a preview cache entry\n");
+        g_clear_error(&error);
+        preview_cache_free(cache);
+        g_clear_error(&error);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    struct async_capture_result async = {
+        .loop = g_main_loop_new(NULL, FALSE)
+    };
+    if (!async.loop) {
+        g_printerr("could not allocate hidden capture loop\n");
+        preview_cache_free(cache);
+        g_clear_error(&error);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    preview_provider_capture_visible_async(NULL, client, 1U, NULL,
+        async_capture_done, &async);
+    g_main_loop_run(async.loop);
+    gboolean async_rejected = !async.pixels && async.error &&
+        async.error->domain == PREVIEW_X11_ERROR &&
+        async.error->code == PREVIEW_X11_ERROR_NOT_VISIBLE;
+    g_clear_pointer(&async.pixels, g_bytes_unref);
+    g_clear_error(&async.error);
+    g_main_loop_unref(async.loop);
+    if (!async_rejected) {
+        g_printerr("asynchronous provider did not reject hidden window\n");
+        preview_cache_free(cache);
+        g_clear_error(&error);
+        xcb_disconnect(connection);
+        return 1;
+    }
+    preview_cache_free(cache);
     g_print("hidden window rejected before pixmap naming\n");
     g_clear_error(&error);
     xcb_disconnect(connection);
@@ -305,6 +585,18 @@ int main(int argc, char **argv)
         return run_fixture();
     if (argc == 2 && g_strcmp0(argv[1], "compositor-ready") == 0)
         return compositor_ready();
+    if (argc == 3 && g_strcmp0(argv[1], "resize") == 0) {
+        char *end = NULL;
+        unsigned long window = strtoul(argv[2], &end, 0);
+        if (!end || *end || window == 0 || window > UINT32_MAX) return 2;
+        return resize_fixture_window((xcb_window_t)window);
+    }
+    if (argc == 3 && g_strcmp0(argv[1], "repaint") == 0) {
+        char *end = NULL;
+        unsigned long window = strtoul(argv[2], &end, 0);
+        if (!end || *end || window == 0 || window > UINT32_MAX) return 2;
+        return repaint_fixture_window((xcb_window_t)window);
+    }
     if (argc != 3 || (g_strcmp0(argv[1], "visible") != 0 &&
                       g_strcmp0(argv[1], "hidden") != 0 &&
                       g_strcmp0(argv[1], "unredirected") != 0 &&

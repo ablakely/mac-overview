@@ -47,6 +47,7 @@ static struct preview_cache_entry *entry_get_or_create(
 {
     struct preview_cache_entry *entry = g_hash_table_lookup(
         cache->entries, GUINT_TO_POINTER(window_id));
+    if (entry && generation < entry->generation) return NULL;
     if (entry && entry->generation != generation) {
         if (entry->pixels) {
             gsize old_length = 0;
@@ -81,6 +82,14 @@ gboolean preview_cache_store_live(struct preview_cache *cache,
         g_set_error_literal(error, PREVIEW_CACHE_ERROR,
             PREVIEW_CACHE_ERROR_INVALID,
             "preview capture needs a visible window and valid bounded dimensions");
+        return FALSE;
+    }
+    const struct preview_cache_entry *current = preview_cache_lookup(cache,
+                                                                      window_id);
+    if (current && generation < current->generation) {
+        g_set_error_literal(error, PREVIEW_CACHE_ERROR,
+            PREVIEW_CACHE_ERROR_INVALID,
+            "stale preview generation cannot replace a newer snapshot");
         return FALSE;
     }
     gsize length = 0;
@@ -125,6 +134,9 @@ gboolean preview_cache_set_visibility(struct preview_cache *cache,
 {
     if (!cache || !cache->entries || window_id == 0 || generation == 0)
         return FALSE;
+    const struct preview_cache_entry *current = preview_cache_lookup(cache,
+                                                                      window_id);
+    if (current && generation < current->generation) return FALSE;
     struct preview_cache_entry *entry = entry_get_or_create(
         cache, window_id, generation);
     if (!entry) return FALSE;
@@ -143,6 +155,9 @@ void preview_cache_resize(struct preview_cache *cache, guint32 window_id,
         width > MAC_OVERVIEW_PREVIEW_MAX_DIMENSION ||
         height > MAC_OVERVIEW_PREVIEW_MAX_DIMENSION)
         return;
+    const struct preview_cache_entry *current = preview_cache_lookup(cache,
+                                                                      window_id);
+    if (current && generation < current->generation) return;
     struct preview_cache_entry *entry = entry_get_or_create(
         cache, window_id, generation);
     if (!entry) return;

@@ -7,6 +7,7 @@
 
 struct i3_layout_cell {
     gint64 node_id;
+    guint32 window_id;
     gdouble x;
     gdouble y;
     gdouble width;

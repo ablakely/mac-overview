@@ -8,7 +8,7 @@ static const gchar fixture[] =
     "{\"id\":3,\"type\":\"workspace\",\"name\":\"1:web\",\"visible\":true,\"focused\":true,\"percent\":0.75,\"rect\":{\"x\":0,\"y\":0,\"width\":1440,\"height\":1080},"
     "\"layout\":\"splith\",\"nodes\":["
     "{\"id\":4,\"type\":\"con\",\"name\":\"tab group\",\"layout\":\"tabbed\",\"nodes\":["
-    "{\"id\":5,\"type\":\"con\",\"name\":\"browser\",\"layout\":\"none\"}]}],"
+    "{\"id\":5,\"type\":\"con\",\"name\":\"browser\",\"window\":123456,\"layout\":\"none\"}]}],"
     "\"floating_nodes\":[{\"id\":6,\"type\":\"floating_con\",\"name\":\"dialog\",\"layout\":\"none\"}]}]}]}";
 
 static void test_nested_and_floating(void)
@@ -26,6 +26,9 @@ static void test_nested_and_floating(void)
     g_assert_true(workspace->has_percent); g_assert_cmpfloat(workspace->percent, ==, 0.75);
     g_assert_true(workspace->rect.valid); g_assert_cmpint(workspace->rect.width, ==, 1440);
     g_assert_cmpstr(((struct i3_tree_node *)g_ptr_array_index(workspace->nodes, 0))->layout, ==, "tabbed");
+    struct i3_tree_node *tab_group = g_ptr_array_index(workspace->nodes, 0);
+    struct i3_tree_node *browser = g_ptr_array_index(tab_group->nodes, 0);
+    g_assert_cmpuint(browser->window_id, ==, 123456);
     g_assert_cmpuint(workspace->floating_nodes->len, ==, 1);
     g_assert_cmpstr(((struct i3_tree_node *)g_ptr_array_index(workspace->floating_nodes, 0))->name, ==, "dialog");
     i3_tree_node_free(root);
@@ -67,6 +70,22 @@ static void test_invalid_geometry(void)
     const gchar *bad_id = "{\"id\":0,\"type\":\"root\"}";
     g_assert_null(i3_tree_parse((const guint8 *)bad_id, strlen(bad_id), &error));
     g_assert_nonnull(error); g_clear_error(&error);
+}
+
+static void test_invalid_window_id(void)
+{
+    const gchar *invalid[] = {
+        "{\"id\":1,\"type\":\"con\",\"window\":-1}",
+        "{\"id\":1,\"type\":\"con\",\"window\":4294967296}",
+        "{\"id\":1,\"type\":\"con\",\"window\":\"123\"}"
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(invalid); i++) {
+        GError *error = NULL;
+        g_assert_null(i3_tree_parse((const guint8 *)invalid[i],
+                                    strlen(invalid[i]), &error));
+        g_assert_nonnull(error);
+        g_clear_error(&error);
+    }
 }
 
 static void test_size_bound(void)
@@ -123,6 +142,7 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-tree/missing-required", test_missing_required);
     g_test_add_func("/i3-tree/wrong-child-type", test_wrong_child_type);
     g_test_add_func("/i3-tree/invalid-geometry", test_invalid_geometry);
+    g_test_add_func("/i3-tree/invalid-window-id", test_invalid_window_id);
     g_test_add_func("/i3-tree/size-bound", test_size_bound);
     g_test_add_func("/i3-tree/depth-bound", test_depth_bound);
     g_test_add_func("/i3-tree/max-depth-allowed", test_max_depth_allowed);

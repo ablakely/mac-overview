@@ -79,6 +79,7 @@ static gboolean add_cell(struct layout_builder *builder,
         return FALSE;
     }
     cell->node_id = node->id;
+    cell->window_id = node->window_id;
     cell->x = area[0];
     cell->y = area[1];
     cell->width = area[2];

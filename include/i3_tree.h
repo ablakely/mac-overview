@@ -17,6 +17,7 @@ struct i3_rect {
 
 struct i3_tree_node {
     gint64 id;
+    guint32 window_id; /* X11 client ID from i3 GET_TREE; zero when absent. */
     gchar *type;
     gchar *name;
     gchar *layout;

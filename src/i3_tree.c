@@ -2,6 +2,7 @@
 
 #include <json-glib/json-glib.h>
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 enum { TREE_ERROR_INVALID, TREE_ERROR_LIMIT };
@@ -39,6 +40,27 @@ static gboolean optional_boolean(JsonObject *object, const gchar *key,
         return FALSE;
     }
     *out = json_node_get_boolean(value);
+    return TRUE;
+}
+
+static gboolean optional_window_id(JsonObject *object, guint32 *out,
+                                   GError **error)
+{
+    JsonNode *value = json_object_get_member(object, "window");
+    if (!value || JSON_NODE_HOLDS_NULL(value)) return TRUE;
+    if (!JSON_NODE_HOLDS_VALUE(value) ||
+        json_node_get_value_type(value) != G_TYPE_INT64) {
+        set_error(error, TREE_ERROR_INVALID,
+                  "i3 window ID is not an integer or null");
+        return FALSE;
+    }
+    gint64 id = json_node_get_int(value);
+    if (id < 0 || (uint64_t)id > UINT32_MAX) {
+        set_error(error, TREE_ERROR_INVALID,
+                  "i3 X11 window ID is outside its protocol range");
+        return FALSE;
+    }
+    *out = (guint32)id;
     return TRUE;
 }
 
@@ -133,6 +155,7 @@ static struct i3_tree_node *parse_node(JsonNode *json, guint depth,
         !optional_string(object, "layout", &node->layout, error) ||
         !optional_boolean(object, "focused", &node->focused, error) ||
         !optional_boolean(object, "visible", &node->visible, error) ||
+        !optional_window_id(object, &node->window_id, error) ||
         !optional_percent(object, &node->percent, &node->has_percent, error) ||
         !parse_rect(object, &node->rect, error)) goto fail;
 

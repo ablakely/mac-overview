@@ -20,10 +20,21 @@ if x11_dep.found() and xcomposite_dep.found() and xdamage_dep.found() and xcb_de
   preview_x11 = static_library('mac-overview-preview-x11', 'src/preview_x11.c',
     include_directories: inc,
     dependencies: [glib_dep, x11_dep, xcomposite_dep, xdamage_dep, xcb_dep, xcb_composite_dep, xcb_damage_dep])
+  preview_provider = static_library('mac-overview-preview-provider',
+    'src/preview_provider.c', include_directories: inc,
+    link_with: [preview_cache, preview_x11], dependencies: [glib_dep, gio_dep, xcb_dep])
+endif
+overview_links = [ipc]
+overview_dependencies = [gtk_dep, gio_dep, gio_unix_dep, json_dep]
+overview_c_args = []
+if x11_dep.found() and xcomposite_dep.found() and xdamage_dep.found() and xcb_dep.found() and xcb_composite_dep.found() and xcb_damage_dep.found()
+  overview_links += [preview_provider, preview_cache, preview_x11]
+  overview_dependencies += [xcb_dep]
+  overview_c_args += ['-DHAVE_PREVIEW_PROVIDER=1']
 endif
 overview = executable('mac-overview', 'src/main.c', install: true,
-  include_directories: inc, link_with: ipc,
-  dependencies: [gtk_dep, gio_dep, gio_unix_dep, json_dep])
+  include_directories: inc, link_with: overview_links,
+  dependencies: overview_dependencies, c_args: overview_c_args)
 install_data('data/org.maccontrol.MacOverview.desktop',
   install_dir: join_paths(get_option('datadir'), 'applications'))
 

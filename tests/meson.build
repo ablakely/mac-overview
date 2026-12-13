@@ -35,12 +35,18 @@ search_test = executable('test-i3-search', 'test_i3_search.c',
 test('i3 workspace search', search_test)
 
 if x11_dep.found() and xcomposite_dep.found() and xdamage_dep.found() and xcb_dep.found() and xcb_composite_dep.found() and xcb_damage_dep.found()
+  preview_provider_async_test = executable('test-preview-provider-async',
+    'test_preview_provider_async.c', include_directories: inc,
+    link_with: [preview_provider, preview_cache, preview_x11],
+    dependencies: [glib_dep, gio_dep, xcb_dep])
+  test('asynchronous preview provider', preview_provider_async_test)
+
   preview_x11_test = executable('test-preview-x11', 'test_preview_x11.c',
     include_directories: inc, link_with: preview_x11,
     dependencies: [glib_dep, x11_dep, xcb_dep])
   test('read-only X11 preview probe', preview_x11_test)
   composite_x11_test = executable('test-preview-composite-x11',
     'test_preview_composite_x11.c', include_directories: inc,
-    link_with: preview_x11,
+    link_with: [preview_provider, preview_cache, preview_x11],
     dependencies: [glib_dep, xcb_dep, xcb_composite_dep, xcb_damage_dep])
 endif
