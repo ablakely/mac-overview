@@ -2,9 +2,10 @@ project('mac-overview', 'c', version: '0.1.0', default_options: ['c_std=c11', 'w
 
 gtk_dep = dependency('gtk4')
 glib_dep = dependency('glib-2.0')
+json_dep = dependency('json-glib-1.0')
 
 inc = include_directories('include')
 overview = executable('mac-overview', 'src/main.c', install: true, dependencies: gtk_dep)
-ipc = static_library('mac-overview-ipc', 'src/i3_ipc.c', include_directories: inc)
+ipc = static_library('mac-overview-ipc', ['src/i3_ipc.c', 'src/i3_tree.c'], include_directories: inc, dependencies: [glib_dep, json_dep])
 
 subdir('tests')
