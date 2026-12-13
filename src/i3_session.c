@@ -450,6 +450,53 @@ void i3_workspace_session_rename_current_async(struct i3_workspace_session *s,
                             callback, user_data);
 }
 
+void i3_workspace_session_focus_node_async(struct i3_workspace_session *s,
+    gint64 node_id, i3_workspace_command_callback callback, gpointer user_data)
+{
+    if (!callback) return;
+    GError *error = NULL;
+    if (node_id <= 0) {
+        error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                                    "i3 container ID must be positive");
+    } else if (!s || g_atomic_int_get(&s->stopped) || !s->event_ready ||
+               !s->control) {
+        error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED,
+                                    "i3 workspace session is not online");
+    }
+    if (error) {
+        callback(FALSE, error, user_data);
+        g_error_free(error);
+        return;
+    }
+    gchar *text = g_strdup_printf("[con_id=\"%" G_GINT64_FORMAT "\"] focus",
+                                  node_id);
+    if (!text) {
+        error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                                    "unable to allocate i3 focus command");
+        callback(FALSE, error, user_data);
+        g_error_free(error);
+        return;
+    }
+    GBytes *command = g_bytes_new_take(text, strlen(text));
+    struct command_task *task = g_try_malloc0(sizeof(*task));
+    if (!task) {
+        g_bytes_unref(command);
+        error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                                    "unable to allocate i3 command state");
+        callback(FALSE, error, user_data);
+        g_error_free(error);
+        return;
+    }
+    task->session = session_ref(s);
+    task->callback = callback;
+    task->user_data = user_data;
+    gsize length = 0;
+    const guint8 *data = g_bytes_get_data(command, &length);
+    i3_ipc_query_async(s->control, I3_IPC_RUN_COMMAND, data, length,
+        s->control_cancel, command_query_done, task);
+    g_bytes_unref(command);
+}
+
 void i3_workspace_session_move_node_async(struct i3_workspace_session *s,
     gint64 node_id, const gchar *workspace_name,
     i3_workspace_command_callback callback, gpointer user_data)
