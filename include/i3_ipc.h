@@ -14,6 +14,8 @@
 #define I3_IPC_GET_WORKSPACES 1U
 #define I3_IPC_SUBSCRIBE 2U
 #define I3_IPC_GET_TREE 4U
+#define I3_IPC_RETRY_INITIAL_MS 250U
+#define I3_IPC_RETRY_MAX_MS 30000U
 
 struct i3_ipc_frame
 {
@@ -73,6 +75,7 @@ gboolean i3_ipc_write_request_finish(GOutputStream *output,
 void i3_ipc_connect_unix_async(const gchar *path, GCancellable *cancellable,
                                GAsyncReadyCallback callback, gpointer user_data);
 GSocketConnection *i3_ipc_connect_unix_finish(GAsyncResult *result, GError **error);
+guint i3_ipc_retry_delay_ms(guint retry_index);
 /* One outstanding query is allowed per stream; events use a separate stream. */
 void i3_ipc_query_async(GIOStream *connection, uint32_t message_type,
                         const uint8_t *payload, size_t payload_length,
