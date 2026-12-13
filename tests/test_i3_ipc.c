@@ -126,6 +126,58 @@ static void test_encode_bounds(void)
     g_bytes_unref(empty);
 }
 
+static void test_stream_split_and_coalesced(void)
+{
+    struct i3_ipc_stream stream;
+    i3_ipc_stream_init(&stream);
+    GBytes *first = i3_ipc_encode_request(4, (const uint8_t *)"tree", 4);
+    GBytes *second = i3_ipc_encode_request(1, (const uint8_t *)"ws", 2);
+    gsize first_size = 0, second_size = 0;
+    const uint8_t *first_data = g_bytes_get_data(first, &first_size);
+    const uint8_t *second_data = g_bytes_get_data(second, &second_size);
+    GError *error = NULL;
+    g_assert_true(i3_ipc_stream_feed(&stream, first_data, 5, &error));
+    g_assert_no_error(error);
+    struct i3_ipc_message *message = NULL;
+    g_assert_cmpint(i3_ipc_stream_next(&stream, &message, &error), ==, 0);
+    g_assert_null(message);
+    g_assert_true(i3_ipc_stream_feed(&stream, first_data + 5, first_size - 5, &error));
+    g_assert_true(i3_ipc_stream_feed(&stream, second_data, second_size, &error));
+    g_assert_cmpint(i3_ipc_stream_next(&stream, &message, &error), ==, 1);
+    g_assert_cmpuint(message->message_type, ==, 4);
+    gsize payload_size = 0;
+    const void *payload = g_bytes_get_data(message->payload, &payload_size);
+    g_assert_cmpuint(payload_size, ==, 4);
+    g_assert_cmpmem(payload, payload_size, "tree", 4);
+    i3_ipc_message_free(message);
+    g_assert_cmpint(i3_ipc_stream_next(&stream, &message, &error), ==, 1);
+    g_assert_cmpuint(message->message_type, ==, 1);
+    i3_ipc_message_free(message);
+    g_assert_cmpint(i3_ipc_stream_next(&stream, &message, &error), ==, 0);
+    g_assert_no_error(error);
+    g_bytes_unref(first); g_bytes_unref(second); i3_ipc_stream_clear(&stream);
+}
+
+static void test_stream_rejects_bad_frame_and_overflow(void)
+{
+    struct i3_ipc_stream stream;
+    i3_ipc_stream_init(&stream);
+    const uint8_t bad[] = {'x','x','x','x','x','x',0,0,0,0,0,0,0,0};
+    GError *error = NULL;
+    g_assert_true(i3_ipc_stream_feed(&stream, bad, sizeof(bad), &error));
+    struct i3_ipc_message *message = NULL;
+    g_assert_cmpint(i3_ipc_stream_next(&stream, &message, &error), ==, -1);
+    g_assert_nonnull(error); g_clear_error(&error);
+    i3_ipc_stream_clear(&stream);
+
+    i3_ipc_stream_init(&stream);
+    uint8_t *too_big = g_malloc(I3_IPC_HEADER_SIZE + I3_IPC_MAX_PAYLOAD + 1U);
+    g_assert_false(i3_ipc_stream_feed(&stream, too_big,
+        I3_IPC_HEADER_SIZE + I3_IPC_MAX_PAYLOAD + 1U, &error));
+    g_assert_nonnull(error); g_clear_error(&error); g_free(too_big);
+    i3_ipc_stream_clear(&stream);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -139,5 +191,7 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-ipc/coalesced-frames", test_coalesced_frames);
     g_test_add_func("/i3-ipc/encode-request", test_encode_request);
     g_test_add_func("/i3-ipc/encode-bounds", test_encode_bounds);
+    g_test_add_func("/i3-ipc/stream-split-coalesced", test_stream_split_and_coalesced);
+    g_test_add_func("/i3-ipc/stream-errors", test_stream_rejects_bad_frame_and_overflow);
     return g_test_run();
 }
