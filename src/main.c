@@ -403,6 +403,11 @@ static void activate(GtkApplication *application, gpointer user_data)
     gtk_widget_add_css_class(state->status, "dim-label");
     gtk_box_append(GTK_BOX(box), state->status);
 
+    GtkWidget *hint = gtk_label_new("Select a workspace with ↑/↓ or the pointer to switch.");
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
+    gtk_widget_add_css_class(hint, "dim-label");
+    gtk_box_append(GTK_BOX(box), hint);
+
     GtkWidget *scroller = gtk_scrolled_window_new();
     gtk_widget_set_vexpand(scroller, TRUE);
     gtk_box_append(GTK_BOX(box), scroller);
