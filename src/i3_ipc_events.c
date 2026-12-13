@@ -1,6 +1,8 @@
 #include "i3_ipc.h"
 
 #include <json-glib/json-glib.h>
+#include <sys/un.h>
+#include <string.h>
 
 #define I3_IPC_MAX_ACK_SIZE (64U * 1024U)
 static char subscribe_task_tag;
@@ -10,6 +12,21 @@ struct i3_ipc_event_watch {
     gint stopping;
     GIOStream *connection;
     GCancellable *cancellable;
+    i3_ipc_event_callback event_callback;
+    i3_ipc_event_error_callback error_callback;
+    gpointer user_data;
+    GDestroyNotify user_data_destroy;
+};
+
+struct i3_ipc_event_session {
+    gint references;
+    gint stopped;
+    gchar *socket_path;
+    guint retry_index;
+    guint retry_source;
+    GCancellable *connect_cancellable;
+    GSocketConnection *connection;
+    struct i3_ipc_event_watch *watch;
     i3_ipc_event_callback event_callback;
     i3_ipc_event_error_callback error_callback;
     gpointer user_data;
@@ -26,6 +43,7 @@ static void event_watch_unref(struct i3_ipc_event_watch *watch)
     if (!g_atomic_int_dec_and_test(&watch->references)) return;
     g_object_unref(watch->connection);
     g_object_unref(watch->cancellable);
+    if (watch->user_data_destroy) watch->user_data_destroy(watch->user_data);
     g_free(watch);
 }
 
@@ -82,15 +100,28 @@ struct i3_ipc_event_watch *i3_ipc_event_watch_start(
     GIOStream *event_connection, i3_ipc_event_callback event_callback,
     i3_ipc_event_error_callback error_callback, gpointer user_data)
 {
+    return i3_ipc_event_watch_start_full(event_connection, event_callback,
+                                        error_callback, user_data, NULL);
+}
+
+struct i3_ipc_event_watch *i3_ipc_event_watch_start_full(
+    GIOStream *event_connection, i3_ipc_event_callback event_callback,
+    i3_ipc_event_error_callback error_callback, gpointer user_data,
+    GDestroyNotify user_data_destroy)
+{
     g_return_val_if_fail(G_IS_IO_STREAM(event_connection), NULL);
     struct i3_ipc_event_watch *watch = g_try_malloc0(sizeof(*watch));
-    if (!watch) return NULL;
+    if (!watch) {
+        if (user_data_destroy) user_data_destroy(user_data);
+        return NULL;
+    }
     watch->references = 1;
     watch->connection = g_object_ref(event_connection);
     watch->cancellable = g_cancellable_new();
     watch->event_callback = event_callback;
     watch->error_callback = error_callback;
     watch->user_data = user_data;
+    watch->user_data_destroy = user_data_destroy;
     event_watch_schedule_read(watch);
     return watch;
 }
@@ -183,4 +214,202 @@ gboolean i3_ipc_subscribe_events_finish(GIOStream *event_connection,
     g_return_val_if_fail(g_task_is_valid(result, event_connection), FALSE);
     g_return_val_if_fail(g_task_get_source_tag(G_TASK(result)) == &subscribe_task_tag, FALSE);
     return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+static struct i3_ipc_event_session *event_session_ref(
+    struct i3_ipc_event_session *session)
+{
+    g_atomic_int_inc(&session->references);
+    return session;
+}
+
+static void event_session_unref(struct i3_ipc_event_session *session)
+{
+    if (!g_atomic_int_dec_and_test(&session->references)) return;
+    g_clear_object(&session->connect_cancellable);
+    g_clear_object(&session->connection);
+    g_free(session->socket_path);
+    g_free(session);
+}
+
+static void close_stream_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    (void)user_data;
+    GError *error = NULL;
+    g_io_stream_close_finish(G_IO_STREAM(source), result, &error);
+    g_clear_error(&error);
+}
+
+static void event_session_disconnect(struct i3_ipc_event_session *session)
+{
+    if (session->watch) {
+        struct i3_ipc_event_watch *watch = session->watch;
+        session->watch = NULL;
+        i3_ipc_event_watch_free(watch);
+    }
+    if (session->connection) {
+        GSocketConnection *connection = session->connection;
+        session->connection = NULL;
+        g_io_stream_close_async(G_IO_STREAM(connection), G_PRIORITY_DEFAULT,
+                                NULL, close_stream_done, NULL);
+        g_object_unref(connection);
+    }
+}
+
+static gboolean event_session_retry_ready(gpointer user_data);
+static void event_session_connect(struct i3_ipc_event_session *session);
+
+static void event_session_schedule_retry(struct i3_ipc_event_session *session)
+{
+    if (g_atomic_int_get(&session->stopped) || session->retry_source) return;
+    guint delay = i3_ipc_retry_delay_ms(session->retry_index);
+    if (session->retry_index < G_MAXUINT) session->retry_index++;
+    session->retry_source = g_timeout_add_full(G_PRIORITY_DEFAULT, delay,
+        event_session_retry_ready, event_session_ref(session),
+        (GDestroyNotify)event_session_unref);
+}
+
+static void event_session_report_error(struct i3_ipc_event_session *session,
+                                       const GError *error)
+{
+    if (session->error_callback && !g_atomic_int_get(&session->stopped))
+        session->error_callback(error, session->user_data);
+}
+
+static void event_session_event(const struct i3_ipc_message *message,
+                                gpointer user_data)
+{
+    struct i3_ipc_event_session *session = user_data;
+    if (!g_atomic_int_get(&session->stopped) && session->event_callback)
+        session->event_callback(message, session->user_data);
+}
+
+static void event_session_watch_error(const GError *error, gpointer user_data)
+{
+    struct i3_ipc_event_session *session = user_data;
+    event_session_report_error(session, error);
+    if (g_atomic_int_get(&session->stopped)) return;
+    event_session_disconnect(session);
+    event_session_schedule_retry(session);
+}
+
+static void event_session_subscribed(GObject *source, GAsyncResult *result,
+                                     gpointer user_data)
+{
+    struct i3_ipc_event_session *session = user_data;
+    GError *error = NULL;
+    gboolean success = i3_ipc_subscribe_events_finish(
+        G_IO_STREAM(source), result, &error);
+    if (g_atomic_int_get(&session->stopped)) {
+        g_clear_error(&error);
+        event_session_unref(session);
+        return;
+    }
+    if (!success) {
+        event_session_report_error(session, error);
+        g_clear_error(&error);
+        event_session_disconnect(session);
+        event_session_schedule_retry(session);
+        event_session_unref(session);
+        return;
+    }
+    session->watch = i3_ipc_event_watch_start_full(
+        G_IO_STREAM(session->connection), event_session_event,
+        event_session_watch_error, event_session_ref(session),
+        (GDestroyNotify)event_session_unref);
+    if (!session->watch) {
+        GError *allocation_error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+            "unable to allocate i3 event stream reader");
+        event_session_report_error(session, allocation_error);
+        g_error_free(allocation_error);
+        event_session_disconnect(session);
+        event_session_schedule_retry(session);
+    } else {
+        session->retry_index = 0;
+    }
+    event_session_unref(session);
+}
+
+static void event_session_connected(GObject *source, GAsyncResult *result,
+                                    gpointer user_data)
+{
+    (void)source;
+    struct i3_ipc_event_session *session = user_data;
+    GError *error = NULL;
+    GSocketConnection *connection = i3_ipc_connect_unix_finish(result, &error);
+    g_clear_object(&session->connect_cancellable);
+    if (g_atomic_int_get(&session->stopped)) {
+        if (connection) g_object_unref(connection);
+        g_clear_error(&error);
+        event_session_unref(session);
+        return;
+    }
+    if (!connection) {
+        event_session_report_error(session, error);
+        g_clear_error(&error);
+        event_session_schedule_retry(session);
+        event_session_unref(session);
+        return;
+    }
+    session->connection = connection;
+    i3_ipc_subscribe_events_async(G_IO_STREAM(connection), NULL,
+                                  event_session_subscribed,
+                                  event_session_ref(session));
+    event_session_unref(session);
+}
+
+static void event_session_connect(struct i3_ipc_event_session *session)
+{
+    if (g_atomic_int_get(&session->stopped) || session->connect_cancellable ||
+        session->connection) return;
+    session->connect_cancellable = g_cancellable_new();
+    i3_ipc_connect_unix_async(session->socket_path, session->connect_cancellable,
+                              event_session_connected, event_session_ref(session));
+}
+
+static gboolean event_session_retry_ready(gpointer user_data)
+{
+    struct i3_ipc_event_session *session = user_data;
+    session->retry_source = 0;
+    event_session_connect(session);
+    return G_SOURCE_REMOVE;
+}
+
+struct i3_ipc_event_session *i3_ipc_event_session_start(
+    const gchar *socket_path, i3_ipc_event_callback event_callback,
+    i3_ipc_event_error_callback error_callback, gpointer user_data)
+{
+    if (!socket_path || !socket_path[0] ||
+        strlen(socket_path) >= sizeof(((struct sockaddr_un *)0)->sun_path))
+        return NULL;
+    struct i3_ipc_event_session *session = g_try_malloc0(sizeof(*session));
+    if (!session) return NULL;
+    session->references = 1;
+    session->socket_path = g_strdup(socket_path);
+    session->event_callback = event_callback;
+    session->error_callback = error_callback;
+    session->user_data = user_data;
+    event_session_connect(session);
+    return session;
+}
+
+void i3_ipc_event_session_stop(struct i3_ipc_event_session *session)
+{
+    if (!session || !g_atomic_int_compare_and_exchange(&session->stopped, FALSE, TRUE))
+        return;
+    if (session->retry_source) {
+        guint source = session->retry_source;
+        session->retry_source = 0;
+        g_source_remove(source);
+    }
+    if (session->connect_cancellable)
+        g_cancellable_cancel(session->connect_cancellable);
+    event_session_disconnect(session);
+}
+
+void i3_ipc_event_session_free(struct i3_ipc_event_session *session)
+{
+    if (!session) return;
+    i3_ipc_event_session_stop(session);
+    event_session_unref(session);
 }
