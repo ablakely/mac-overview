@@ -75,9 +75,21 @@ static int run_fixture(guint count)
     }
     for (guint i = 0; i < count; i++) {
         xcb_window_t window = xcb_generate_id(connection);
+        int16_t x = 20;
+        int16_t y = 20;
+        uint16_t width = 640U;
+        uint16_t height = 480U;
+        if (count > 1U && i < 4U) {
+            x = (int16_t)((i % 2U) * 1440U);
+            y = (int16_t)((i / 2U) * 900U);
+            width = 1400U;
+            height = 880U;
+        } else if (count > 1U) {
+            x = (int16_t)(((i - 4U) % 2U) * 1440U);
+            y = (int16_t)(((i - 4U) / 2U) * 900U);
+        }
         xcb_create_window(connection, XCB_COPY_FROM_PARENT, window,
-            screens.data->root, (int16_t)(20U + i * 4U),
-            (int16_t)(20U + i * 4U), 640, 480, 0,
+            screens.data->root, x, y, width, height, 0,
             XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, NULL);
         char title[64];
         int title_length = snprintf(title, sizeof(title),

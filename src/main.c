@@ -93,11 +93,13 @@ struct preview_capture_context {
     GtkWindow *window;
     guint32 window_id;
     guint64 generation;
+    gint64 requested_monotonic_us;
 };
 
 struct preview_surface_context {
     guint32 window_id;
     guint64 generation;
+    gint64 queued_monotonic_us;
 };
 
 struct preview_damage_watch {
@@ -107,6 +109,7 @@ struct preview_damage_watch {
     guint height;
     xcb_damage_damage_t damage;
     gboolean dirty;
+    guint damage_coalesced;
 };
 #endif
 
@@ -829,8 +832,13 @@ static gboolean preview_damage_ready(gint fd, GIOCondition condition,
                 xcb_damage_subtract(state->damage_connection, watch->damage,
                                     XCB_NONE, XCB_NONE);
                 if (!g_hash_table_contains(state->preview_inflight,
-                        GUINT_TO_POINTER(watch->window_id)))
+                        GUINT_TO_POINTER(watch->window_id))) {
                     request_preview(state, watch->window_id, TRUE);
+                } else {
+                    watch->damage_coalesced++;
+                    g_debug("XDamage coalesced for X11 window %u count=%u",
+                            watch->window_id, watch->damage_coalesced);
+                }
                 break;
             }
         }
@@ -874,11 +882,19 @@ static void request_preview(struct app_state *state, guint32 window_id,
     context->window = g_object_ref(state->window);
     context->window_id = window_id;
     context->generation = *generation;
+    context->requested_monotonic_us = g_get_monotonic_time();
     g_hash_table_add(state->preview_inflight, GUINT_TO_POINTER(window_id));
     state->outstanding_previews++;
     struct preview_damage_watch *watch = damage_watch_for_window(state,
                                                                   window_id);
-    if (watch) watch->dirty = FALSE;
+    if (watch) {
+        watch->dirty = FALSE;
+        if (watch->damage_coalesced) {
+            g_debug("XDamage burst summary for X11 window %u coalesced=%u",
+                    window_id, watch->damage_coalesced);
+            watch->damage_coalesced = 0U;
+        }
+    }
     g_debug("preview capture requested for visible X11 window %u generation %"
             G_GUINT64_FORMAT " outstanding=%u", window_id, *generation,
             state->outstanding_previews);
@@ -952,6 +968,9 @@ static void preview_surface_done(GObject *source, GAsyncResult *result,
     struct app_state *state = g_object_get_data(source, "macoverview-state");
     GError *error = NULL;
     cairo_surface_t *surface = preview_surface_new_finish(result, &error);
+    gboolean surface_success = surface != NULL;
+    gint64 conversion_elapsed_us = g_get_monotonic_time() -
+        context->queued_monotonic_us;
     guint64 *generation = state
         ? preview_generation(state, context->window_id) : NULL;
     if (state) {
@@ -971,6 +990,10 @@ static void preview_surface_done(GObject *source, GAsyncResult *result,
             surface = NULL;
         }
     }
+    g_debug("preview conversion result for X11 window %u duration-us=%"
+            G_GINT64_FORMAT " success=%d", context->window_id,
+            conversion_elapsed_us, surface_success && state && !state->closed &&
+            generation && *generation == context->generation);
     struct preview_damage_watch *watch = state
         ? damage_watch_for_window(state, context->window_id) : NULL;
     gboolean refresh_dirty = watch && watch->dirty &&
@@ -994,6 +1017,10 @@ static void preview_capture_done(GObject *source, GAsyncResult *result,
     struct app_state *state = g_object_get_data(G_OBJECT(context->window),
                                                  "macoverview-state");
     if (!state) goto done;
+    gint64 capture_elapsed_us = g_get_monotonic_time() -
+        context->requested_monotonic_us;
+    g_debug("preview capture result for X11 window %u duration-us=%"
+            G_GINT64_FORMAT, context->window_id, capture_elapsed_us);
     guint64 *current_generation = preview_generation(state,
                                                       context->window_id);
     gboolean surface_pending = FALSE;
@@ -1015,6 +1042,7 @@ static void preview_capture_done(GObject *source, GAsyncResult *result,
             if (entry && surface_context) {
                 surface_context->window_id = context->window_id;
                 surface_context->generation = context->generation;
+                surface_context->queued_monotonic_us = g_get_monotonic_time();
                 preview_surface_new_async(G_OBJECT(context->window), entry,
                     NULL, preview_surface_done, surface_context);
                 surface_pending = TRUE;

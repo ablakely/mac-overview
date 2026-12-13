@@ -39,8 +39,8 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-printf 'font pango:monospace 8\nipc-socket %s/i3.sock\n' "$tmp" > "$tmp/i3.conf"
-Xvfb -displayfd 3 -screen 0 1920x1200x24 -nolisten tcp -ac \
+printf 'font pango:monospace 8\nipc-socket %s/i3.sock\nfor_window [title="^MacOverview Synthetic Probe"] floating enable\n' "$tmp" > "$tmp/i3.conf"
+Xvfb -displayfd 3 -screen 0 2880x1800x24 -nolisten tcp -ac \
     3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 &
 xvfb_pid=$!
 tries=0
@@ -109,6 +109,8 @@ max_outstanding=$(sed -n 's/.*outstanding=\([0-9][0-9]*\).*/\1/p' "$tmp/app.log"
 
 before=$(grep -c 'preview capture requested for visible X11 window' \
     "$tmp/app.log" || true)
+before_results=$(grep -c 'preview capture result for X11 window' \
+    "$tmp/app.log" || true)
 round=0
 while [ "$round" -lt 12 ]; do
     while IFS= read -r window_id; do
@@ -127,6 +129,36 @@ while [ "$(grep -c 'preview capture requested for visible X11 window' "$tmp/app.
     }
     sleep 0.05
 done
+tries=0
+while [ "$(grep -c 'preview capture result for X11 window' "$tmp/app.log" || true)" -le "$before_results" ]; do
+    kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 300 ] || {
+        echo "MacOverview did not complete an XDamage-triggered capture" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+stable=0
+previous=$(grep -c 'preview capture result for X11 window' "$tmp/app.log" || true)
+tries=0
+while [ "$stable" -lt 5 ]; do
+    sleep 0.1
+    current=$(grep -c 'preview capture result for X11 window' "$tmp/app.log" || true)
+    if [ "$current" -eq "$previous" ]; then
+        stable=$((stable + 1))
+    else
+        stable=0
+        previous=$current
+    fi
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || {
+        echo "MacOverview capture results did not settle after XDamage burst" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+done
 max_outstanding=$(sed -n 's/.*outstanding=\([0-9][0-9]*\).*/\1/p' "$tmp/app.log" |
     sort -n | tail -n 1)
 [ "$max_outstanding" -le 4 ] || {
@@ -134,4 +166,14 @@ max_outstanding=$(sed -n 's/.*outstanding=\([0-9][0-9]*\).*/\1/p' "$tmp/app.log"
     cat "$tmp/app.log" >&2
     exit 1
 }
-echo "eight visible clients drained through at most $max_outstanding capture jobs; XDamage burst was serviced"
+capture_stats=$(sed -n 's/.*preview capture result for X11 window [0-9][0-9]* duration-us=\([0-9][0-9]*\).*/\1/p' "$tmp/app.log" |
+    awk '{sum += $1; if ($1 > max) max=$1; count++} END {if (count) printf "%d %.0f %d", count, sum/count, max}')
+conversion_stats=$(sed -n 's/.*preview conversion result for X11 window [0-9][0-9]* duration-us=\([0-9][0-9]*\).*/\1/p' "$tmp/app.log" |
+    awk '{sum += $1; if ($1 > max) max=$1; count++} END {if (count) printf "%d %.0f %d", count, sum/count, max}')
+capture_geometry=$(sed -n 's/.*preview capture stored for X11 window [0-9][0-9]* (\([0-9][0-9]*x[0-9][0-9]*\), live).*/\1/p' "$tmp/app.log" |
+    sort -u | paste -sd, -)
+coalesced_events=$(sed -n 's/.*XDamage burst summary for X11 window [0-9][0-9]* coalesced=\([0-9][0-9]*\).*/\1/p' "$tmp/app.log" |
+    awk '{sum += $1} END {print sum + 0}')
+after_requests=$(grep -c 'preview capture requested for visible X11 window' "$tmp/app.log" || true)
+after_results=$(grep -c 'preview capture result for X11 window' "$tmp/app.log" || true)
+echo "eight visible clients at ${capture_geometry:-unknown geometry}; in-flight max=$max_outstanding; burst requests=$((after_requests - before)), completed=$((after_results - before_results)); capture count/mean-us/max-us=$capture_stats; conversion count/mean-us/max-us=$conversion_stats; in-flight XDamage coalesced=$coalesced_events"

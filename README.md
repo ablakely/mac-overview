@@ -22,6 +22,7 @@ Fifty-seven synthetic cases across ten Meson test executables pass in normal, AS
 - Keep idle CPU use low and support cancellation and reduced motion.
 
 See [ROADMAP.md](ROADMAP.md) for staged implementation and qualification criteria.
+The separate real-panel and Touchégg procedure is documented in [docs/retina-qualification.md](docs/retina-qualification.md); it requires owner authorization before touching the active desktop.
 
 ## Build and test
 
