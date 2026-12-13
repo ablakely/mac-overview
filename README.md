@@ -21,7 +21,7 @@ See [ROADMAP.md](ROADMAP.md) for staged implementation and qualification criteri
 
 ## Build and test
 
-An initial Arch VCS package definition is provided in `PKGBUILD`. Meson stages the executable at `/usr/bin/mac-overview` and installs the desktop entry under `/usr/share/applications`; makepkg built and metadata inspection passed against a local Git source mirror. The package was not installed; public-URL source retrieval, upgrade preservation, and clean uninstall remain unqualified.
+An initial Arch VCS package definition is provided in `PKGBUILD`. Meson stages the executable at `/usr/bin/mac-overview` and installs the desktop entry under `/usr/share/applications`; `makepkg --cleanbuild --noconfirm` fetched the public GitHub source URL at `32f85afbcb11784c86193e4401117e38fab05f2b`, passed all eight Meson tests, and created package archives. Metadata and archive inspection confirmed the executable, desktop entry, and MIT license. No package was installed; upgrade preservation and clean uninstall remain unqualified.
 
 Required build dependencies: C compiler, Meson, Ninja, GTK 4, GLib/GIO, gio-unix, and json-glib development files. Optional X11, XComposite, and XDamage development files enable the read-only preview-capability probe and its synthetic tests; the GTK application does not depend on them.
 
