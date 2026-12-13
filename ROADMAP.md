@@ -84,8 +84,9 @@ Forty-eight synthetic cases across eight Meson test executables pass in normal b
 
 - [x] Add initial Arch VCS PKGBUILD and native desktop entry using standard /usr paths.
 - [x] Build with makepkg against a local Git source mirror; inspect package metadata and staged executable, desktop entry, and license paths.
-- [x] Validate makepkg source retrieval from the public URL; all eight Meson tests pass and package metadata/archive contents were inspected without installation.
-- [ ] Validate upgrade preservation and clean uninstall in a disposable package root without installing on a production host.
+- [x] Validate makepkg source retrieval from the public URL; all eight Meson tests pass and package metadata/archive contents were inspected.
+- [x] Install and remove the package in a disposable `fakeroot pacman --root` under `/tmp`; verify the executable and desktop entry are removed. No host files or package database were touched; dependencies were skipped inside the empty root with `-Udd`.
+- [ ] Validate upgrade behavior in a disposable package root. The package currently contains no user configuration.
 - [x] Keep Xorg/i3 as optional runtime integration; do not require Apple hardware or a custom kernel.
 - [x] Keep X11, XComposite, and XDamage development dependencies optional for the read-only probe.
 - mac-applet may expose preferences later, but MacOverview remains independently usable.
