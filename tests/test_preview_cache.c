@@ -95,6 +95,36 @@ static void test_capture_bounds(void)
     preview_cache_free(cache);
 }
 
+static void test_total_memory_and_entry_bounds(void)
+{
+    struct preview_cache *cache = preview_cache_new();
+    GBytes *snapshot = pixels_new(MAC_OVERVIEW_PREVIEW_MAX_BYTES);
+    GError *error = NULL;
+    for (guint32 id = 1; id <= 4; id++)
+        g_assert_true(preview_cache_store_live(cache, id, 1, 2, 2, TRUE,
+                                                snapshot, &error));
+    g_assert_no_error(error);
+    GBytes *small = pixels_new(1);
+    g_assert_false(preview_cache_store_live(cache, 5, 1, 1, 1, TRUE,
+                                             small, &error));
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    preview_cache_invalidate(cache, 1);
+    g_assert_true(preview_cache_store_live(cache, 5, 1, 1, 1, TRUE,
+                                            small, &error));
+    g_assert_no_error(error);
+    g_bytes_unref(small);
+    g_bytes_unref(snapshot);
+    preview_cache_free(cache);
+
+    cache = preview_cache_new();
+    for (guint32 id = 1; id <= MAC_OVERVIEW_PREVIEW_CACHE_MAX_ENTRIES; id++)
+        g_assert_true(preview_cache_set_visibility(cache, id, 1, FALSE));
+    g_assert_false(preview_cache_set_visibility(cache,
+        MAC_OVERVIEW_PREVIEW_CACHE_MAX_ENTRIES + 1U, 1, FALSE));
+    preview_cache_free(cache);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -102,5 +132,6 @@ int main(int argc, char **argv)
     g_test_add_func("/preview-cache/hidden-capture", test_hidden_capture_is_rejected);
     g_test_add_func("/preview-cache/id-generation", test_generation_change_discards_reused_id);
     g_test_add_func("/preview-cache/bounds", test_capture_bounds);
+    g_test_add_func("/preview-cache/total-bounds", test_total_memory_and_entry_bounds);
     return g_test_run();
 }
