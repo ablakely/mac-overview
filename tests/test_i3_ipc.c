@@ -56,6 +56,50 @@ static void test_null_arguments(void)
     g_assert_cmpint(i3_ipc_decode_header(header, sizeof(header), &type, NULL), ==, -1);
 }
 
+static void test_incomplete_payload(void)
+{
+    uint8_t frame[I3_IPC_HEADER_SIZE + 3] = {0};
+    struct i3_ipc_frame decoded;
+    memcpy(frame, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
+    write_le32(frame + 6, 3);
+    write_le32(frame + 10, 7);
+    g_assert_cmpint(i3_ipc_decode_frame(frame, sizeof(frame) - 1, &decoded), ==, 0);
+}
+
+static void test_complete_payload(void)
+{
+    uint8_t frame[I3_IPC_HEADER_SIZE + 3] = {0};
+    struct i3_ipc_frame decoded;
+    memcpy(frame, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
+    write_le32(frame + 6, 3);
+    write_le32(frame + 10, 7);
+    memcpy(frame + I3_IPC_HEADER_SIZE, "abc", 3);
+    g_assert_cmpint(i3_ipc_decode_frame(frame, sizeof(frame), &decoded), ==, 1);
+    g_assert_cmpuint(decoded.message_type, ==, 7);
+    g_assert_cmpuint(decoded.payload_length, ==, 3);
+    g_assert_cmpuint(decoded.frame_length, ==, sizeof(frame));
+    g_assert_cmpmem(decoded.payload, decoded.payload_length, "abc", 3);
+}
+
+static void test_coalesced_frames(void)
+{
+    uint8_t frames[I3_IPC_HEADER_SIZE * 2] = {0};
+    struct i3_ipc_frame decoded;
+    memcpy(frames, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
+    write_le32(frames + 6, 0);
+    write_le32(frames + 10, 4);
+    memcpy(frames + I3_IPC_HEADER_SIZE, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
+    write_le32(frames + I3_IPC_HEADER_SIZE + 6, 0);
+    write_le32(frames + I3_IPC_HEADER_SIZE + 10, 7);
+    g_assert_cmpint(i3_ipc_decode_frame(frames, sizeof(frames), &decoded), ==, 1);
+    g_assert_cmpuint(decoded.message_type, ==, 4);
+    g_assert_cmpuint(decoded.frame_length, ==, I3_IPC_HEADER_SIZE);
+    g_assert_cmpint(i3_ipc_decode_frame(frames + decoded.frame_length,
+        sizeof(frames) - decoded.frame_length, &decoded), ==, 1);
+    g_assert_cmpuint(decoded.message_type, ==, 7);
+    g_assert_cmpuint(decoded.frame_length, ==, I3_IPC_HEADER_SIZE);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -64,5 +108,8 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-ipc/bad-magic", test_bad_magic);
     g_test_add_func("/i3-ipc/oversized-payload", test_oversized_payload);
     g_test_add_func("/i3-ipc/null-arguments", test_null_arguments);
+    g_test_add_func("/i3-ipc/incomplete-payload", test_incomplete_payload);
+    g_test_add_func("/i3-ipc/complete-payload", test_complete_payload);
+    g_test_add_func("/i3-ipc/coalesced-frames", test_coalesced_frames);
     return g_test_run();
 }
