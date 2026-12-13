@@ -91,6 +91,7 @@ DISPLAY=$display xsettingsd -c "$tmp/xsettingsd.conf" \
 xsettingsd_pid=$!
 sleep 0.1
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GSK_RENDERER=cairo \
+    GTK_A11Y=none GTK_USE_PORTAL=0 GIO_USE_VFS=local \
     MACOVERVIEW_FRAME_METRICS=1 env -u I3SOCK "$app" >"$tmp/app.log" 2>&1 &
 app_pid=$!
 tries=0
@@ -150,6 +151,7 @@ DISPLAY=$display xsettingsd -c "$tmp/xsettingsd.conf" \
 xsettingsd_pid=$!
 sleep 0.1
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GSK_RENDERER=cairo \
+    GTK_A11Y=none GTK_USE_PORTAL=0 GIO_USE_VFS=local \
     MACOVERVIEW_FRAME_METRICS=1 env -u I3SOCK "$app" >"$tmp/reduced.log" 2>&1 &
 app_pid=$!
 tries=0
