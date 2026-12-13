@@ -80,5 +80,10 @@ void i3_ipc_query_async(GIOStream *connection, uint32_t message_type,
                         gpointer user_data);
 struct i3_ipc_message *i3_ipc_query_finish(GIOStream *connection,
                                          GAsyncResult *result, GError **error);
+void i3_ipc_subscribe_events_async(GIOStream *event_connection,
+                                   GCancellable *cancellable,
+                                   GAsyncReadyCallback callback, gpointer user_data);
+gboolean i3_ipc_subscribe_events_finish(GIOStream *event_connection,
+                                        GAsyncResult *result, GError **error);
 
 #endif
