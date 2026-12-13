@@ -78,6 +78,19 @@ static gchar *try_strdup(const gchar *text)
     return copy;
 }
 
+static gchar *display_name(const gchar *text)
+{
+    if (!text || !g_utf8_validate(text, -1, NULL)) return try_strdup("window");
+    glong characters = g_utf8_strlen(text, -1);
+    if (characters <= 96) return try_strdup(text);
+    const gchar *end = g_utf8_offset_to_pointer(text, 96);
+    gchar *prefix = g_strndup(text, (gsize)(end - text));
+    if (!prefix) return NULL;
+    gchar *result = g_strconcat(prefix, "…", NULL);
+    g_free(prefix);
+    return result;
+}
+
 static struct i3_tree_node *clone_node(const struct i3_tree_node *source,
                                        guint depth)
 {
@@ -440,12 +453,17 @@ static void snapshot_received(const struct i3_tree_node *tree,
                     struct node_focus_data *focus = g_try_malloc0(sizeof(*focus));
                     if (!focus) continue;
                     focus->node_id = cell->node_id;
-                    focus->name = try_strdup(cell->name ? cell->name : "window");
+                    focus->name = display_name(cell->name);
                     if (!focus->name) {
                         g_free(focus);
                         continue;
                     }
                     GtkWidget *focus_button = gtk_button_new_with_label(focus->name);
+                    GtkWidget *button_label = gtk_button_get_child(
+                        GTK_BUTTON(focus_button));
+                    gtk_label_set_max_width_chars(GTK_LABEL(button_label), 24);
+                    gtk_label_set_ellipsize(GTK_LABEL(button_label),
+                                             PANGO_ELLIPSIZE_END);
                     g_object_set_data_full(G_OBJECT(focus_button),
                         "node-focus-data", focus, node_focus_data_free);
                     g_signal_connect(focus_button, "clicked",
