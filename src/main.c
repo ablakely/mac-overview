@@ -25,8 +25,10 @@ struct app_state {
     gboolean animation_enabled;
     gboolean animation_closing;
     guint animation_tick;
+    gint64 animation_requested_us;
     gint64 animation_start_us;
     gint64 animation_last_frame_us;
+    guint32 animation_first_frame_delay_us;
     double animation_from;
     double animation_to;
     gboolean frame_metrics_enabled;
@@ -126,9 +128,10 @@ static void report_animation_metrics(const struct app_state *state)
         p95 = sorted[(guint)((count - 1U) * 0.95)];
         maximum = sorted[count - 1U];
     }
-    g_message("animation-frame-metrics transition=%s frames=%u samples=%u p50-us=%u p95-us=%u max-us=%u over-16.67ms=%u reduced-motion=%d",
+    g_message("animation-frame-metrics transition=%s frames=%u samples=%u first-frame-delay-us=%u p50-us=%u p95-us=%u max-us=%u over-16.67ms=%u reduced-motion=%d",
         state->animation_closing ? "exit" : "entry",
-        state->frame_update_count, count, p50, p95, maximum,
+        state->frame_update_count, count, state->animation_first_frame_delay_us,
+        p50, p95, maximum,
         state->missed_60hz_deadlines, !state->animation_enabled);
 }
 
@@ -147,7 +150,12 @@ static gboolean overview_animation_tick(GtkWidget *widget,
         if (delta > 16667) state->missed_60hz_deadlines++;
     }
     state->animation_last_frame_us = now;
-    if (state->animation_start_us == 0) state->animation_start_us = now;
+    if (state->animation_start_us == 0) {
+        gint64 delay = now - state->animation_requested_us;
+        state->animation_first_frame_delay_us = delay > 0
+            ? delay > G_MAXUINT32 ? G_MAXUINT32 : (guint32)delay : 0U;
+        state->animation_start_us = now;
+    }
     double distance = fabs(state->animation_to - state->animation_from);
     gint64 duration = (gint64)(OVERVIEW_TRANSITION_DURATION_US * distance);
     if (duration < 1000) duration = 1000;
@@ -171,8 +179,10 @@ static void start_overview_animation(GtkWidget *widget,
     state->animation_closing = closing;
     state->animation_from = gtk_widget_get_opacity(widget);
     state->animation_to = closing ? 0.0 : 1.0;
+    state->animation_requested_us = g_get_monotonic_time();
     state->animation_start_us = 0;
     state->animation_last_frame_us = 0;
+    state->animation_first_frame_delay_us = 0U;
     state->frame_update_count = 0U;
     state->missed_60hz_deadlines = 0U;
     state->frame_interval_count = 0U;

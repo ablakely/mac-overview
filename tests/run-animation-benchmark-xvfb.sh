@@ -90,10 +90,31 @@ DISPLAY=$display xsettingsd -c "$tmp/xsettingsd.conf" \
     >"$tmp/xsettingsd.log" 2>&1 &
 xsettingsd_pid=$!
 sleep 0.1
+launch_ns=$(python3 -c 'import time; print(time.monotonic_ns())')
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GSK_RENDERER=cairo \
     GTK_A11Y=none GTK_USE_PORTAL=0 GIO_USE_VFS=local \
     MACOVERVIEW_FRAME_METRICS=1 env -u I3SOCK "$app" >"$tmp/app.log" 2>&1 &
 app_pid=$!
+tries=0
+while ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+while todo:
+    node = todo.pop()
+    if (node.get("window_properties") or {}).get("title") == "MacOverview":
+        sys.exit(0)
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(1)
+'; do
+    kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || { echo "MacOverview did not map its startup window" >&2; exit 1; }
+    sleep 0.05
+done
+mapped_ns=$(python3 -c 'import time; print(time.monotonic_ns())')
 tries=0
 while ! grep -q 'animation-frame-metrics transition=entry' "$tmp/app.log"; do
     kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
@@ -105,6 +126,32 @@ while ! grep -q 'animation-frame-metrics transition=entry' "$tmp/app.log"; do
     }
     sleep 0.05
 done
+entry_ns=$(python3 -c 'import time; print(time.monotonic_ns())')
+python3 - "$launch_ns" "$mapped_ns" "$entry_ns" <<'PY'
+import sys
+launch, mapped, entry = map(int, sys.argv[1:])
+print(f"startup-metrics window-map-ms={(mapped-launch)/1_000_000:.1f} entry-complete-ms={(entry-launch)/1_000_000:.1f}")
+PY
+python3 - "$app_pid" <<'PY'
+import os, re, sys, time
+pid = sys.argv[1]
+def sample():
+    stat = open(f"/proc/{pid}/stat", encoding="ascii").read()
+    fields = stat[stat.rfind(")") + 2:].split()
+    cpu_ticks = int(fields[11]) + int(fields[12])
+    status = open(f"/proc/{pid}/status", encoding="ascii").read()
+    rss = re.search(r"^VmRSS:\s+(\d+)\s+kB$", status, re.M)
+    if not rss:
+        raise SystemExit("MacOverview VmRSS is unavailable")
+    return cpu_ticks, int(rss.group(1))
+start = time.monotonic()
+cpu0, rss0 = sample()
+time.sleep(2.0)
+cpu1, rss1 = sample()
+elapsed = time.monotonic() - start
+cpu_percent = (cpu1 - cpu0) * 100.0 / os.sysconf("SC_CLK_TCK") / elapsed
+print(f"idle-process-metrics seconds={elapsed:.2f} cpu-percent={cpu_percent:.2f} rss-kib-start={rss0} rss-kib-end={rss1}")
+PY
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK "$app" --toggle
 sleep 0.05
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK "$app" --toggle
