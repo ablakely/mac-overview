@@ -1,6 +1,10 @@
 #include "i3_ipc.h"
 
+#include <gio/gunixsocketaddress.h>
 #include <string.h>
+#include <sys/un.h>
+
+static char connect_task_tag;
 
 struct read_context {
     GTask *task;
@@ -171,4 +175,46 @@ gboolean i3_ipc_write_request_finish(GOutputStream *output,
 {
     g_return_val_if_fail(g_task_is_valid(result, output), FALSE);
     return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+static void connect_unix_ready(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    GTask *task = G_TASK(user_data);
+    GError *error = NULL;
+    GSocketConnection *connection = g_socket_client_connect_finish(
+        G_SOCKET_CLIENT(source), result, &error);
+    if (connection)
+        g_task_return_pointer(task, connection, g_object_unref);
+    else
+        g_task_return_error(task, error);
+    g_object_unref(task);
+}
+
+void i3_ipc_connect_unix_async(const gchar *path, GCancellable *cancellable,
+                               GAsyncReadyCallback callback, gpointer user_data)
+{
+    GSocketClient *client = g_socket_client_new();
+    GTask *task = g_task_new(client, cancellable, callback, user_data);
+    g_task_set_source_tag(task, &connect_task_tag);
+    gsize path_length = path ? strlen(path) : 0;
+    if (path_length == 0 || path_length >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                                "i3 Unix socket path is empty or too long");
+        g_object_unref(task);
+        g_object_unref(client);
+        return;
+    }
+    GSocketAddress *address = g_unix_socket_address_new(path);
+    g_socket_client_connect_async(client, G_SOCKET_CONNECTABLE(address), cancellable,
+                                  connect_unix_ready, task);
+    g_object_unref(address);
+    g_object_unref(client);
+}
+
+GSocketConnection *i3_ipc_connect_unix_finish(GAsyncResult *result, GError **error)
+{
+    g_return_val_if_fail(G_IS_TASK(result), NULL);
+    g_return_val_if_fail(g_task_get_source_tag(G_TASK(result)) ==
+                         &connect_task_tag, NULL);
+    return g_task_propagate_pointer(G_TASK(result), error);
 }
