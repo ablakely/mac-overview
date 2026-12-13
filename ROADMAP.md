@@ -58,6 +58,8 @@ Chosen project license: MIT, matching the MacControl owner's existing macfand li
 
 ### 3. Preview provider
 
+- [x] Add a bounded memory-only snapshot cache model with live/cached/placeholder states, hidden-capture rejection, resize invalidation, and window-ID generation invalidation.
+- [ ] Connect the model to an XComposite provider only after compositor ownership and visible-window behavior are qualified.
 - Detect whether visible windows can be named through XComposite while Picom is active.
 - Use XDamage for visible-window updates and coalesce damage.
 - Copy captures into application-owned cache before unmap; label them cached and stale.
