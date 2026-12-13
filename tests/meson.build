@@ -13,3 +13,8 @@ workspaces_test = executable('test-i3-workspaces', 'test_i3_workspaces.c',
   include_directories: inc, link_with: ipc,
   dependencies: [glib_dep, json_dep])
 test('i3 workspaces parsing', workspaces_test)
+
+session_test = executable('test-i3-session', 'test_i3_session.c',
+  include_directories: inc, link_with: ipc,
+  dependencies: [glib_dep, gio_dep, gio_unix_dep])
+test('i3 coordinated session', session_test)
