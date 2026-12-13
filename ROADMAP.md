@@ -12,7 +12,7 @@ The repository has a GTK 4 shell, bounded i3 IPC request/event handling, separat
 
 The geometry model normalizes and clips i3 rectangles, preserves floating leaves, falls back to equal slots when geometry is missing, and caps rendered cells. The hit-test helper chooses overlapping floating leaves and rejects invalid coordinates. The memory-only preview cache marks snapshots live/cached/placeholder, rejects hidden-window captures, caps each snapshot at 16 MiB and the total cache at 64 MiB/256 entries, and invalidates stale pixels on resize or window-ID generation change. A read-only optional X11 probe detects Composite/Damage extension support and the per-screen compositor-selection owner. No XComposite capture path is connected, and no window pixels are captured.
 
-Forty-eight synthetic cases across eight Meson test executables pass in normal builds, ASan/UBSan builds, and GCC -Wall -Wextra -Werror -fanalyzer builds. Private Unix-socket fixtures cover reconnect, invalidation, command escaping/rejection, and node focus; search/cache/X11 tests use synthetic inputs. The GUI compiles and survives a three-second GTK4 Broadway smoke run with a stub i3 socket; Broadway emitted a duplicate frame-timing warning. An optional isolated Xvfb+i3 smoke script now starts a disposable WM and verifies that MacOverview registers in its i3 tree. This host run used Cairo and emitted a Mesa DRI3-unavailable warning because Xvfb is unaccelerated. User actions, live desktop/Picom interaction, previews, gestures, and animation remain unqualified.
+Forty-eight synthetic cases across eight Meson test executables pass in normal builds, ASan/UBSan builds, and GCC -Wall -Wextra -Werror -fanalyzer builds. Private Unix-socket fixtures cover reconnect, invalidation, command escaping/rejection, and node focus; search/cache/X11 tests use synthetic inputs. The GUI compiles and survives a three-second GTK4 Broadway smoke run with a stub i3 socket; Broadway emitted a duplicate frame-timing warning. An optional isolated Xvfb+i3 smoke script now starts a disposable WM and verifies that MacOverview registers in its i3 tree. This host run used Cairo and emitted a Mesa DRI3-unavailable warning because Xvfb is unaccelerated. Controlled Xvfb+i3 input checks exercised workspace creation, current-workspace rename, pointer selection, and per-window Focus against a synthetic Xlib client. Move, drag/drop, touchpad input, Picom previews, gestures, and animation remain unqualified.
 
 ## Architecture
 
@@ -56,10 +56,11 @@ Forty-eight synthetic cases across eight Meson test executables pass in normal b
 - [x] Add validated workspace create/focus and current-workspace rename commands with escaped names and surfaced i3 errors.
 - [x] Add up to twelve keyboard-accessible Focus buttons per workspace using positive con_id commands.
 - [x] Add GTK name entry, Create, and Rename current actions backed by the async session API.
-- [ ] Exercise pointer dragging, touchpad dragging, create, rename, and rejection against a controlled i3/Xorg session.
+- [x] Exercise workspace creation, current-workspace rename, pointer workspace selection, and per-window Focus with xdotool in disposable Xvfb+i3 against a synthetic Xlib client.
+- [ ] Exercise pointer/touchpad drag and drop, Move, command rejection, and keyboard navigation against a controlled i3/Xorg session.
 - [x] Add `tests/run-i3-xvfb-smoke.sh` and verify app startup/window registration against a disposable Xvfb+i3 instance; it does not exercise controls or the active desktop.
 - [x] Cover initial snapshot, event invalidation, reconnect resynchronization, quoted workspace commands, con_id focus and move commands, and command rejection with synthetic IPC fixtures.
-- Synthetic IPC tests validate focus, move, create, and rename commands; GTK drag/drop and Focus button interactions are compile-tested only. Live i3/Xorg interaction remains unqualified and requires an isolated test session.
+Synthetic IPC tests validate focus, move, create, and rename commands. Controlled GTK checks now cover create, rename, workspace selection, and Focus; Move and drag/drop interactions remain compile-tested only.
 
 ### 3. Preview provider
 
