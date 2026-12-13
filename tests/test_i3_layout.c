@@ -46,6 +46,14 @@ static void test_absolute_geometry_and_floating(void)
     g_assert_true(left->focused);
     g_assert_true(floating->floating);
     g_assert_cmpstr(right->name, ==, "right");
+    /* Coordinates match the GTK drawing area's eight-pixel inset. The
+     * floating leaf overlaps the tiled right leaf and must win hit testing. */
+    g_assert_cmpint(i3_layout_hit_test(layout, 420, 210, 8 + 0.70 * 404,
+                                       8 + 0.25 * 194), ==, 13);
+    g_assert_cmpint(i3_layout_hit_test(layout, 420, 210, 8 + 0.10 * 404,
+                                       8 + 0.50 * 194), ==, 11);
+    g_assert_cmpint(i3_layout_hit_test(layout, 420, 210, 2, 2), ==, 0);
+    g_assert_cmpint(i3_layout_hit_test(layout, 420, 210, NAN, 10), ==, 0);
     i3_layout_free(layout);
     i3_tree_node_free(workspace);
 }
