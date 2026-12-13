@@ -8,7 +8,7 @@ The first visible milestone is an overview of i3 workspaces and their tiling str
 
 ## Current state
 
-The repository bootstrap contains a GTK 4 application shell and bounded i3 IPC header/frame decoder. The decoder exposes payload bytes only after a complete frame is buffered and reports consumed length so callers can parse coalesced frames. Eight synthetic cases cover header validation, payload bounds, partial bodies, complete bodies, and coalesced frames. No real i3 IPC connection, workspace overview, window action, preview capture, gesture binding, or animation is implemented. No desktop session has been accessed by the synthetic tests.
+The repository contains a GTK 4 application shell, bounded i3 IPC framing, and a bounded JSON tree parser. The parser retains IDs, type, name, layout, focus and visibility flags, and separate tiling/floating children. Fifteen synthetic cases cover frame handling plus nested/tabbed/floating trees, invalid data, and byte/depth/node-count limits. Normal, ASan/UBSan, and `-Wall -Wextra -Werror -fanalyzer` builds and tests pass. No live i3 connection, workspace overview, window action, preview capture, gesture binding, or animation is implemented. No desktop session has been accessed by the tests.
 
 Chosen project license: MIT, matching the MacControl owner's existing macfand license and attribution.
 
@@ -32,7 +32,9 @@ Chosen project license: MIT, matching the MacControl owner's existing macfand li
 
 ### 1. i3 state model
 
-- Implement GET_TREE and GET_WORKSPACES parsing with bounded input, tree depth, node count, and string handling.
+- [x] Add bounded GET_TREE JSON parser preserving hierarchy, runtime IDs, node type/name/layout, focus/visibility flags, tiling children, and floating children.
+- [x] Bound payload bytes, nesting depth, and parsed node count; add synthetic nested-layout and malformed-input tests.
+- [ ] Implement GET_WORKSPACES parsing with output association and validated workspace fields.
 - Preserve the hierarchy and runtime IDs.
 - Maintain separate request and event sockets; handle events arriving around replies.
 - Resynchronize after reconnect and i3 restart.
