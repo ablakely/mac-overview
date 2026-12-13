@@ -49,9 +49,10 @@ Chosen project license: MIT, matching the MacControl owner's existing macfand li
 - [x] Add a validated container-move API with bounded IDs, escaped workspace names, and surfaced command errors.
 - [x] Add a GTK destination selector and Move action for the focused container; reject same-workspace moves and surface i3 errors.
 - [x] Add tested miniature-coordinate hit testing that selects the topmost floating leaf over tiled content; reject out-of-bounds and non-finite coordinates.
-- [ ] Add drag/drop window movement and separately validate workspace creation/rename.
+- [x] Add GTK drag/drop from a miniature leaf to another workspace row, using bounded runtime node IDs and rejecting stale or same-workspace targets.
+- [ ] Exercise pointer dragging, touchpad dragging, and drop rejection against a controlled i3/Xorg session; separately validate workspace creation/rename.
 - [x] Cover initial snapshot, event invalidation, reconnect resynchronization, quoted command payloads, and command rejection with synthetic IPC fixtures.
-- Add integration tests against a controlled i3 session only after synthetic IPC coverage is complete and separately authorized.
+- Synthetic IPC tests validate the move command; GTK drag/drop is compile-tested only. Live i3/Xorg interaction remains unqualified and requires an isolated test session.
 
 ### 3. Preview provider
 
