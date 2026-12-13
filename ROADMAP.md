@@ -52,10 +52,11 @@ Chosen project license: MIT, matching the MacControl owner's existing macfand li
 - [x] Add tested miniature-coordinate hit testing that selects the topmost floating leaf over tiled content; reject out-of-bounds and non-finite coordinates.
 - [x] Add GTK drag/drop from a miniature leaf to another workspace row, using bounded runtime node IDs and rejecting stale or same-workspace targets.
 - [x] Add validated workspace create/focus and current-workspace rename commands with escaped names and surfaced i3 errors.
+- [x] Add up to twelve keyboard-accessible Focus buttons per workspace using positive con_id commands.
 - [x] Add GTK name entry, Create, and Rename current actions backed by the async session API.
 - [ ] Exercise pointer dragging, touchpad dragging, create, rename, and rejection against a controlled i3/Xorg session.
-- [x] Cover initial snapshot, event invalidation, reconnect resynchronization, quoted command payloads, and command rejection with synthetic IPC fixtures.
-- Synthetic IPC tests validate the move command; GTK drag/drop is compile-tested only. Live i3/Xorg interaction remains unqualified and requires an isolated test session.
+- [x] Cover initial snapshot, event invalidation, reconnect resynchronization, quoted workspace commands, con_id focus and move commands, and command rejection with synthetic IPC fixtures.
+- Synthetic IPC tests validate focus, move, create, and rename commands; GTK drag/drop and Focus button interactions are compile-tested only. Live i3/Xorg interaction remains unqualified and requires an isolated test session.
 
 ### 3. Preview provider
 
