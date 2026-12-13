@@ -121,6 +121,10 @@ static struct i3_tree_node *parse_node(JsonNode *json, guint depth,
     struct i3_tree_node *node = g_try_malloc0(sizeof(*node));
     if (!node) { set_error(error, TREE_ERROR_LIMIT, "out of memory"); return NULL; }
     node->id = json_node_get_int(id);
+    if (node->id <= 0) {
+        set_error(error, TREE_ERROR_INVALID, "i3 node ID is not a positive runtime ID");
+        goto fail;
+    }
     node->type = g_strdup(json_node_get_string(type));
     node->nodes = g_ptr_array_new_with_free_func((GDestroyNotify)i3_tree_node_free);
     node->floating_nodes = g_ptr_array_new_with_free_func((GDestroyNotify)i3_tree_node_free);
