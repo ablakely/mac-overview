@@ -322,6 +322,92 @@ static void test_async_unix_connect(void)
     g_rmdir(directory); g_free(path); g_free(directory);
 }
 
+struct query_test_context {
+    GMainLoop *loop;
+    struct i3_ipc_message *message;
+    GError *error;
+};
+
+static void query_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    struct query_test_context *context = user_data;
+    context->message = i3_ipc_query_finish(G_IO_STREAM(source), result, &context->error);
+    g_main_loop_quit(context->loop);
+}
+
+static GIOStream *memory_connection_from_reply(uint32_t type, const gchar *payload)
+{
+    GBytes *reply = i3_ipc_encode_request(type, (const uint8_t *)payload, strlen(payload));
+    GInputStream *input = g_memory_input_stream_new_from_bytes(reply);
+    GOutputStream *output = g_memory_output_stream_new_resizable();
+    GIOStream *connection = g_simple_io_stream_new(input, output);
+    g_object_unref(input); g_object_unref(output); g_bytes_unref(reply);
+    return connection;
+}
+
+static void test_serialized_query(void)
+{
+    struct query_test_context context = {0};
+    context.loop = g_main_loop_new(NULL, FALSE);
+    GIOStream *connection = memory_connection_from_reply(4, "{}\n");
+    i3_ipc_query_async(connection, 4, NULL, 0, NULL, query_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_no_error(context.error); g_assert_nonnull(context.message);
+    g_assert_cmpuint(context.message->message_type, ==, 4);
+    i3_ipc_message_free(context.message); context.message = NULL;
+    GOutputStream *output = g_io_stream_get_output_stream(connection);
+    gsize request_length = g_memory_output_stream_get_data_size(G_MEMORY_OUTPUT_STREAM(output));
+    struct i3_ipc_frame request;
+    g_assert_cmpint(i3_ipc_decode_frame(g_memory_output_stream_get_data(
+        G_MEMORY_OUTPUT_STREAM(output)), request_length, &request), ==, 1);
+    g_assert_cmpuint(request.message_type, ==, 4);
+    g_object_unref(connection);
+
+    connection = memory_connection_from_reply(1, "[]");
+    i3_ipc_query_async(connection, 4, NULL, 0, NULL, query_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_null(context.message);
+    g_assert_error(context.error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+    g_clear_error(&context.error); g_object_unref(connection);
+    g_main_loop_unref(context.loop);
+}
+
+struct concurrent_query_context {
+    GMainLoop *loop;
+    guint completions;
+    struct i3_ipc_message *first_message;
+    GError *first_error;
+    GError *second_error;
+};
+
+static void concurrent_query_finish(GObject *source, GAsyncResult *result,
+                                    gpointer user_data)
+{
+    struct concurrent_query_context *context = user_data;
+    GError *error = NULL;
+    struct i3_ipc_message *message = i3_ipc_query_finish(G_IO_STREAM(source), result, &error);
+    if (message) context->first_message = message;
+    else if (error && error->code == G_IO_ERROR_PENDING) context->second_error = error;
+    else context->first_error = error;
+    if (++context->completions == 2) g_main_loop_quit(context->loop);
+}
+
+static void test_concurrent_query_rejected(void)
+{
+    struct concurrent_query_context context = {0};
+    context.loop = g_main_loop_new(NULL, FALSE);
+    GIOStream *connection = memory_connection_from_reply(4, "{}\n");
+    i3_ipc_query_async(connection, 4, NULL, 0, NULL, concurrent_query_finish, &context);
+    i3_ipc_query_async(connection, 1, NULL, 0, NULL, concurrent_query_finish, &context);
+    g_main_loop_run(context.loop);
+    g_assert_nonnull(context.first_message);
+    g_assert_cmpuint(context.first_message->message_type, ==, 4);
+    g_assert_error(context.second_error, G_IO_ERROR, G_IO_ERROR_PENDING);
+    g_assert_null(context.first_error);
+    i3_ipc_message_free(context.first_message); g_clear_error(&context.second_error);
+    g_object_unref(connection); g_main_loop_unref(context.loop);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -339,5 +425,7 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-ipc/stream-errors", test_stream_rejects_bad_frame_and_overflow);
     g_test_add_func("/i3-ipc/async-io", test_async_io);
     g_test_add_func("/i3-ipc/async-unix-connect", test_async_unix_connect);
+    g_test_add_func("/i3-ipc/serialized-query", test_serialized_query);
+    g_test_add_func("/i3-ipc/concurrent-query-rejected", test_concurrent_query_rejected);
     return g_test_run();
 }
