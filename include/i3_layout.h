@@ -1,0 +1,29 @@
+#ifndef MAC_OVERVIEW_I3_LAYOUT_H
+#define MAC_OVERVIEW_I3_LAYOUT_H
+
+#include "i3_tree.h"
+
+#define I3_LAYOUT_MAX_CELLS 1000U
+
+struct i3_layout_cell {
+    gint64 node_id;
+    gdouble x;
+    gdouble y;
+    gdouble width;
+    gdouble height;
+    gboolean focused;
+    gboolean floating;
+    gchar *name;
+};
+
+struct i3_layout {
+    GPtrArray *cells;
+    gboolean truncated;
+};
+
+/* Return normalized [0,1] leaf rectangles for a workspace's i3 tree. */
+struct i3_layout *i3_layout_build(const struct i3_tree_node *workspace,
+                                  guint max_cells, GError **error);
+void i3_layout_free(struct i3_layout *layout);
+
+#endif
