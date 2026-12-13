@@ -223,6 +223,17 @@ GSocketConnection *i3_ipc_connect_unix_finish(GAsyncResult *result, GError **err
     return g_task_propagate_pointer(G_TASK(result), error);
 }
 
+guint i3_ipc_retry_delay_ms(guint retry_index)
+{
+    guint delay = I3_IPC_RETRY_INITIAL_MS;
+    while (retry_index > 0 && delay < I3_IPC_RETRY_MAX_MS) {
+        delay = delay > I3_IPC_RETRY_MAX_MS / 2U
+            ? I3_IPC_RETRY_MAX_MS : delay * 2U;
+        retry_index--;
+    }
+    return delay;
+}
+
 struct query_context {
     GTask *task;
     uint32_t expected_type;
