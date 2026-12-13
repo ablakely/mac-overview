@@ -431,6 +431,47 @@ static void test_event_classification_and_subscription_ack(void)
     g_assert_nonnull(error); g_clear_error(&error);
 }
 
+struct subscribe_test_context {
+    GMainLoop *loop;
+    gboolean success;
+    GError *error;
+};
+
+static void subscribe_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    struct subscribe_test_context *context = user_data;
+    context->success = i3_ipc_subscribe_events_finish(G_IO_STREAM(source), result,
+                                                       &context->error);
+    g_main_loop_quit(context->loop);
+}
+
+static void test_async_event_subscription(void)
+{
+    struct subscribe_test_context context = {0};
+    context.loop = g_main_loop_new(NULL, FALSE);
+    GIOStream *connection = memory_connection_from_reply(I3_IPC_SUBSCRIBE,
+                                                          "{\"success\":true}");
+    i3_ipc_subscribe_events_async(connection, NULL, subscribe_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_true(context.success); g_assert_no_error(context.error);
+    GOutputStream *output = g_io_stream_get_output_stream(connection);
+    struct i3_ipc_frame request;
+    g_assert_cmpint(i3_ipc_decode_frame(g_memory_output_stream_get_data(
+        G_MEMORY_OUTPUT_STREAM(output)), g_memory_output_stream_get_data_size(
+        G_MEMORY_OUTPUT_STREAM(output)), &request), ==, 1);
+    g_assert_cmpuint(request.message_type, ==, I3_IPC_SUBSCRIBE);
+    g_assert_cmpmem(request.payload, request.payload_length,
+        "[\"workspace\",\"output\",\"window\",\"shutdown\",\"tick\"]",
+        strlen("[\"workspace\",\"output\",\"window\",\"shutdown\",\"tick\"]"));
+    g_object_unref(connection);
+
+    connection = memory_connection_from_reply(I3_IPC_SUBSCRIBE, "{\"success\":false}");
+    i3_ipc_subscribe_events_async(connection, NULL, subscribe_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_false(context.success); g_assert_error(context.error, G_IO_ERROR, G_IO_ERROR_FAILED);
+    g_clear_error(&context.error); g_object_unref(connection); g_main_loop_unref(context.loop);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -451,5 +492,6 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-ipc/serialized-query", test_serialized_query);
     g_test_add_func("/i3-ipc/concurrent-query-rejected", test_concurrent_query_rejected);
     g_test_add_func("/i3-ipc/event-subscription", test_event_classification_and_subscription_ack);
+    g_test_add_func("/i3-ipc/async-subscribe", test_async_event_subscription);
     return g_test_run();
 }
