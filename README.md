@@ -21,6 +21,8 @@ See [ROADMAP.md](ROADMAP.md) for staged implementation and qualification criteri
 
 ## Build and test
 
+An initial Arch VCS package definition is provided in `PKGBUILD`. Meson stages the executable at `/usr/bin/mac-overview` and installs the desktop entry under `/usr/share/applications`; package creation/install/upgrade has not yet been run through makepkg.
+
 Required build dependencies: C compiler, Meson, Ninja, GTK 4, GLib/GIO, gio-unix, and json-glib development files. Optional X11, XComposite, and XDamage development files enable the read-only preview-capability probe and its synthetic tests; the GTK application does not depend on them.
 
 ```sh
