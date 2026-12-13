@@ -1,5 +1,6 @@
 #include <gtk/gtk.h>
 #include <glib-unix.h>
+#include <math.h>
 
 #include "i3_layout.h"
 #include "i3_search.h"
@@ -19,6 +20,12 @@ struct app_state {
     struct i3_tree_node *tree;
     gboolean closed;
     gboolean close_pending;
+    gboolean animation_enabled;
+    gboolean animation_closing;
+    guint animation_tick;
+    gint64 animation_start_us;
+    double animation_from;
+    double animation_to;
 #ifdef HAVE_PREVIEW_PROVIDER
     struct preview_cache *preview_cache;
     GCancellable *preview_cancellable;
@@ -87,6 +94,43 @@ static void workspace_action_done(gboolean success, const GError *error,
 static void node_focus_done(gboolean success, const GError *error,
                             gpointer user_data);
 static void move_window_clicked(GtkButton *button, gpointer user_data);
+
+#define OVERVIEW_TRANSITION_DURATION_US 180000
+
+static gboolean overview_animation_tick(GtkWidget *widget,
+                                        GdkFrameClock *frame_clock,
+                                        gpointer user_data)
+{
+    struct app_state *state = user_data;
+    gint64 now = gdk_frame_clock_get_frame_time(frame_clock);
+    if (state->animation_start_us == 0) state->animation_start_us = now;
+    double distance = fabs(state->animation_to - state->animation_from);
+    gint64 duration = (gint64)(OVERVIEW_TRANSITION_DURATION_US * distance);
+    if (duration < 1000) duration = 1000;
+    double progress = (double)(now - state->animation_start_us) / duration;
+    if (progress > 1.0) progress = 1.0;
+    /* Smoothstep has zero velocity at both ends and is cheap at frame rate. */
+    double eased = progress * progress * (3.0 - 2.0 * progress);
+    gtk_widget_set_opacity(widget, state->animation_from +
+        (state->animation_to - state->animation_from) * eased);
+    if (progress < 1.0) return G_SOURCE_CONTINUE;
+    state->animation_tick = 0U;
+    if (state->animation_closing) gtk_window_destroy(GTK_WINDOW(widget));
+    return G_SOURCE_REMOVE;
+}
+
+static void start_overview_animation(GtkWidget *widget,
+                                     struct app_state *state,
+                                     gboolean closing)
+{
+    state->animation_closing = closing;
+    state->animation_from = gtk_widget_get_opacity(widget);
+    state->animation_to = closing ? 0.0 : 1.0;
+    state->animation_start_us = 0;
+    if (state->animation_tick) return;
+    state->animation_tick = gtk_widget_add_tick_callback(
+        widget, overview_animation_tick, state, NULL);
+}
 
 static gboolean window_key_pressed(GtkEventControllerKey *controller,
                                    guint keyval, guint keycode,
@@ -387,8 +431,11 @@ static void reconcile_preview_visibility(struct app_state *state)
             NULL, 0U, &workspace_name);
         gboolean visible = found && workspace_name &&
             g_hash_table_contains(state->visible_workspaces, workspace_name);
+        enum preview_cache_state old_state = entry->state;
         (void)preview_cache_set_visibility(state->preview_cache,
             window_id, *(guint64 *)value, visible);
+        if (entry->state != old_state)
+            queue_miniature_draws(state->workspace_list);
     }
 }
 
@@ -1516,8 +1563,11 @@ static void discover_i3_socket(GtkWindow *window)
 
 static gboolean close_requested(GtkWindow *window, gpointer user_data)
 {
-    (void)window;
     struct app_state *state = user_data;
+    if (state->animation_enabled && !state->animation_closing) {
+        start_overview_animation(GTK_WIDGET(window), state, TRUE);
+        return TRUE;
+    }
     state->closed = TRUE;
 #ifdef HAVE_PREVIEW_PROVIDER
     if (state->preview_cancellable)
@@ -1541,12 +1591,23 @@ static gboolean close_requested(GtkWindow *window, gpointer user_data)
 static void activate(GtkApplication *application, gpointer user_data)
 {
     (void)user_data;
+    GList *existing = gtk_application_get_windows(application);
+    if (existing) {
+        gtk_window_present(GTK_WINDOW(existing->data));
+        return;
+    }
     GtkWidget *window = gtk_application_window_new(application);
     gtk_window_set_title(GTK_WINDOW(window), "MacOverview");
     gtk_window_set_default_size(GTK_WINDOW(window), 680, 520);
 
     struct app_state *state = g_new0(struct app_state, 1);
     state->window = GTK_WINDOW(window);
+    GtkSettings *settings = gtk_widget_get_settings(window);
+    gboolean animations_enabled = TRUE;
+    if (settings) g_object_get(settings, "gtk-enable-animations",
+                               &animations_enabled, NULL);
+    state->animation_enabled = animations_enabled;
+    if (state->animation_enabled) gtk_widget_set_opacity(window, 0.0);
 #ifdef HAVE_PREVIEW_PROVIDER
     state->preview_cache = preview_cache_new();
     state->preview_cancellable = g_cancellable_new();
@@ -1655,14 +1716,67 @@ static void activate(GtkApplication *application, gpointer user_data)
     gtk_widget_add_controller(window, keys);
 
     gtk_window_present(GTK_WINDOW(window));
+    if (state->animation_enabled)
+        start_overview_animation(window, state, FALSE);
     discover_i3_socket(GTK_WINDOW(window));
+}
+
+static int application_command_line(GApplication *application,
+                                    GApplicationCommandLine *command_line,
+                                    gpointer user_data)
+{
+    (void)user_data;
+    gint argc = 0;
+    gchar **argv = g_application_command_line_get_arguments(command_line,
+                                                              &argc);
+    gboolean toggle = FALSE;
+    for (gint i = 1; i < argc; i++) {
+        if (g_strcmp0(argv[i], "--toggle") == 0) toggle = TRUE;
+        else if (g_strcmp0(argv[i], "--help") == 0 ||
+                 g_strcmp0(argv[i], "-h") == 0) {
+            g_application_command_line_print(command_line,
+                "Usage: mac-overview [--toggle]\n"
+                "Open MacOverview, or toggle it for gesture bindings.\n");
+            g_strfreev(argv);
+            return 0;
+        } else {
+            g_application_command_line_printerr(command_line,
+                "Unknown option: %s\n", argv[i]);
+            g_strfreev(argv);
+            return 2;
+        }
+    }
+    g_strfreev(argv);
+
+    GList *windows = gtk_application_get_windows(GTK_APPLICATION(application));
+    GtkWindow *window = windows ? GTK_WINDOW(windows->data) : NULL;
+    if (toggle && window && gtk_widget_get_visible(GTK_WIDGET(window))) {
+        struct app_state *state = g_object_get_data(G_OBJECT(window),
+                                                    "macoverview-state");
+        if (state && state->animation_closing)
+            start_overview_animation(GTK_WIDGET(window), state, FALSE);
+        else
+            gtk_window_close(window);
+    } else if (window)
+        gtk_window_present(window);
+    else
+        g_application_activate(application);
+    return 0;
 }
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && (g_strcmp0(argv[1], "--help") == 0 ||
+                      g_strcmp0(argv[1], "-h") == 0)) {
+        g_print("Usage: mac-overview [--toggle]\n"
+                "Open MacOverview, or toggle it for gesture bindings.\n");
+        return 0;
+    }
     GtkApplication *application = gtk_application_new(
-        "org.maccontrol.MacOverview", G_APPLICATION_DEFAULT_FLAGS);
+        "org.maccontrol.MacOverview", G_APPLICATION_HANDLES_COMMAND_LINE);
     g_signal_connect(application, "activate", G_CALLBACK(activate), NULL);
+    g_signal_connect(application, "command-line",
+                      G_CALLBACK(application_command_line), NULL);
     int status = g_application_run(G_APPLICATION(application), argc, argv);
     g_object_unref(application);
     return status;

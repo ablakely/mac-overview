@@ -39,7 +39,7 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 printf 'font pango:monospace 8\n' > "$tmp/i3.conf"
-Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp -ac \
+Xvfb -displayfd 3 -screen 0 1440x1800x24 -nolisten tcp -ac \
     3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 &
 xvfb_pid=$!
 tries=0
@@ -165,9 +165,55 @@ while [ "$stable" -lt 4 ]; do
     }
 done
 captures=$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)
-DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
-    i3-msg 'workspace "mac-overview-hidden-preview-test"' >/dev/null
-sleep 0.2
+move_result=$(DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg '[title="^MacOverview$"] move container to workspace "mac-overview-preview-monitor"')
+printf '%s' "$move_result" | grep -q '"success":true' || {
+    echo "Could not move MacOverview to the preview monitor workspace" >&2
+    printf '%s\n' "$move_result" >&2
+    exit 1
+}
+workspace_result=$(DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg 'workspace "mac-overview-preview-monitor"')
+printf '%s' "$workspace_result" | grep -q '"success":true' || {
+    echo "Could not show the preview monitor workspace" >&2
+    printf '%s\n' "$workspace_result" >&2
+    exit 1
+}
+tries=0
+if [ "${MACOVERVIEW_EXPECT_CACHED_DRAW:-0}" = 1 ]; then
+    while ! grep -q 'drew cached GTK thumbnail for X11 window' "$tmp/app.log"; do
+        kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
+        tries=$((tries + 1))
+        [ "$tries" -lt 100 ] || {
+            echo "MacOverview did not draw a cached thumbnail for the hidden workspace" >&2
+            cat "$tmp/app.log" >&2
+            exit 1
+        }
+        sleep 0.05
+    done
+else
+    sleep 0.3
+fi
+stable=0
+previous=$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)
+tries=0
+while [ "$stable" -lt 4 ]; do
+    sleep 0.1
+    current=$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)
+    if [ "$current" -eq "$previous" ]; then
+        stable=$((stable + 1))
+    else
+        stable=0
+        previous=$current
+    fi
+    tries=$((tries + 1))
+    [ "$tries" -lt 50 ] || {
+        echo "MacOverview hidden preview capture stream did not settle" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+done
+captures=$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)
 DISPLAY=$display "$probe" repaint "$window_id"
 sleep 0.2
 hidden_captures=$(grep -c 'preview capture stored for X11 window' \
@@ -190,6 +236,19 @@ while [ "$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || tru
     }
     sleep 0.05
 done
-grep -E 'preview completion for X11 window|preview capture stored for X11 window|drew live GTK thumbnail' \
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg 'workspace "mac-overview-preview-monitor"' >/dev/null
+tries=0
+while ! grep -q 'drew live GTK thumbnail for X11 window' "$tmp/app.log"; do
+    kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || {
+        echo "MacOverview did not draw the refreshed live thumbnail" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+grep -E 'preview completion for X11 window|preview capture stored for X11 window|drew (live|cached) GTK thumbnail' \
     "$tmp/app.log"
 echo "MacOverview captured and queued a live visible preview in private Xvfb+i3+Picom"

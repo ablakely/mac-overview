@@ -37,5 +37,7 @@ overview = executable('mac-overview', 'src/main.c', install: true,
   dependencies: overview_dependencies, c_args: overview_c_args)
 install_data('data/org.maccontrol.MacOverview.desktop',
   install_dir: join_paths(get_option('datadir'), 'applications'))
+install_data('docs/touchegg-integration.md',
+  install_dir: join_paths(get_option('datadir'), 'doc', 'mac-overview'))
 
 subdir('tests')

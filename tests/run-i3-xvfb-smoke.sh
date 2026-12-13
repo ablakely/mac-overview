@@ -7,12 +7,15 @@ if [ "$#" -ne 1 ]; then
 fi
 
 app=$1
-for tool in Xvfb i3 i3-msg python3 timeout; do
+for tool in Xvfb i3 i3-msg python3 timeout dbus-run-session; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "missing optional integration-test tool: $tool" >&2
         exit 77
     }
 done
+if [ "${MACOVERVIEW_PRIVATE_BUS:-}" != "1" ]; then
+    exec dbus-run-session -- env MACOVERVIEW_PRIVATE_BUS=1 sh "$0" "$app"
+fi
 test -x "$app" || {
     echo "MacOverview executable is not executable: $app" >&2
     exit 2
@@ -75,9 +78,9 @@ while ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
     sleep 0.05
 done
 
-env -u I3SOCK -u DBUS_SESSION_BUS_ADDRESS -u DBUS_STARTER_ADDRESS \
-    -u DBUS_STARTER_BUS_TYPE DISPLAY="$display" \
-    XDG_RUNTIME_DIR="$tmp/runtime" GTK_A11Y=none GSK_RENDERER=cairo \
+env -u I3SOCK DISPLAY="$display" \
+    XDG_RUNTIME_DIR="$tmp/runtime" GTK_A11Y=none GTK_USE_PORTAL=0 \
+    GIO_USE_VFS=local GSK_RENDERER=cairo \
     timeout --signal=TERM --kill-after=2s 20s "$app" \
     >"$tmp/app.log" 2>&1 &
 app_pid=$!
@@ -115,6 +118,86 @@ sys.exit(0 if found else 1)
 done
 
 echo "controlled Xvfb+i3 application startup passed"
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GTK_A11Y=none \
+    GTK_USE_PORTAL=0 GIO_USE_VFS=local GSK_RENDERER=cairo \
+    "$app" --toggle
+sleep 0.05
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GTK_A11Y=none \
+    GTK_USE_PORTAL=0 GIO_USE_VFS=local GSK_RENDERER=cairo \
+    "$app" --toggle
+sleep 0.25
+if ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+while todo:
+    node = todo.pop()
+    if (node.get("window_properties") or {}).get("title") == "MacOverview":
+        sys.exit(0)
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(1)
+'; then
+    echo "repeated --toggle did not cancel the close transition" >&2
+    cat "$tmp/app.log" >&2
+    exit 1
+fi
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GTK_A11Y=none \
+    GTK_USE_PORTAL=0 GIO_USE_VFS=local GSK_RENDERER=cairo \
+    "$app" --toggle
+tries=0
+while DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+while todo:
+    node = todo.pop()
+    if (node.get("window_properties") or {}).get("title") == "MacOverview":
+        sys.exit(0)
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(1)
+'; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 50 ] || {
+        echo "--toggle did not dismiss MacOverview" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.1
+done
+echo "Touchégg --toggle dismissal passed in isolated Xvfb+i3"
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GTK_A11Y=none \
+    GTK_USE_PORTAL=0 GIO_USE_VFS=local GSK_RENDERER=cairo \
+    timeout --signal=TERM --kill-after=2s 20s "$app" \
+    >>"$tmp/app.log" 2>&1 &
+app_pid=$!
+tries=0
+while ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+while todo:
+    node = todo.pop()
+    if (node.get("window_properties") or {}).get("title") == "MacOverview":
+        sys.exit(0)
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(1)
+'; do
+    kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || {
+        echo "MacOverview did not reopen after toggle" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.1
+done
+echo "MacOverview re-open passed in isolated Xvfb+i3"
 if command -v xdotool >/dev/null 2>&1; then
     if command -v xclip >/dev/null 2>&1; then
         python3 -c 'print("x" * 4097, end="")' > "$tmp/oversized-workspace"
