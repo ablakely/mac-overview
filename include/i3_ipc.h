@@ -1,6 +1,7 @@
 #ifndef MAC_OVERVIEW_I3_IPC_H
 #define MAC_OVERVIEW_I3_IPC_H
 
+#include <glib.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,5 +25,9 @@ int i3_ipc_decode_header(const uint8_t *bytes, size_t length,
 /* 1: complete frame, 0: more bytes are needed, -1: invalid frame. */
 int i3_ipc_decode_frame(const uint8_t *bytes, size_t length,
                         struct i3_ipc_frame *frame);
+
+/* i3 specifies host-native integer byte order in IPC headers. */
+GBytes *i3_ipc_encode_request(uint32_t message_type,
+                              const uint8_t *payload, size_t payload_length);
 
 #endif
