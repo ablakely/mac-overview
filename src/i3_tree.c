@@ -110,11 +110,11 @@ struct i3_tree_node *i3_tree_parse(const guint8 *json, gsize length, GError **er
         guint8 c = json[i];
         if (in_string) {
             if (escaped) escaped = FALSE;
-            else if (c == '\\\\') escaped = TRUE;
-            else if (c == '\\"') in_string = FALSE;
+            else if (c == '\\') escaped = TRUE;
+            else if (c == '"') in_string = FALSE;
             continue;
         }
-        if (c == '\\"') in_string = TRUE;
+        if (c == '"') in_string = TRUE;
         else if (c == '{' || c == '[') {
             if (++depth > I3_TREE_MAX_DEPTH + 1U) {
                 set_error(error, TREE_ERROR_LIMIT, "i3 JSON nesting exceeds structural limit"); return NULL;
