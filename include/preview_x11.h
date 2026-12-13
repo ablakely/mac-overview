@@ -31,8 +31,8 @@ gboolean preview_x11_name_visible_window(xcb_connection_t *connection,
                                          GError **error);
 /* Synchronously copies a viewable client crop from TrueColor visuals up to
  * depth 24 to caller-owned tightly packed opaque RGBA8 bytes. The caller must
- * unref the GBytes. Dimensions cap at 8192 and output at 16 MiB; call off the
- * GTK render path. Other visuals return UNSUPPORTED. */
+ * unref the GBytes. Dimensions cap at 8192 and source/output buffers at 24 MiB;
+ * call off the GTK render path. Other visuals return UNSUPPORTED. */
 GBytes *preview_x11_capture_visible_window(xcb_connection_t *connection,
                                            xcb_window_t client,
                                            guint *width, guint *height,

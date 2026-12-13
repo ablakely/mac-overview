@@ -6,7 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PREVIEW_X11_MAX_BYTES (16U * 1024U * 1024U)
+#define PREVIEW_X11_MAX_BYTES (24U * 1024U * 1024U)
+#define PREVIEW_X11_MAX_OUTPUT_BYTES PREVIEW_X11_MAX_BYTES
 #define PREVIEW_X11_MAX_DIMENSION 8192U
 
 GQuark preview_x11_error_quark(void)
@@ -373,7 +374,8 @@ GBytes *preview_x11_capture_visible_window(xcb_connection_t *connection,
     uint64_t source_size = (padded_bits / 8U) * image_height;
     uint64_t output_size = (uint64_t)image_width * image_height * 4U;
     if (source_size == 0U || source_size > PREVIEW_X11_MAX_BYTES ||
-        output_size > PREVIEW_X11_MAX_BYTES || output_size > G_MAXSIZE) {
+        output_size > PREVIEW_X11_MAX_OUTPUT_BYTES ||
+        output_size > G_MAXSIZE) {
         g_set_error_literal(error, PREVIEW_X11_ERROR,
             PREVIEW_X11_ERROR_UNSUPPORTED,
             "visible window image exceeds the preview byte limit");

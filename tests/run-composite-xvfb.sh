@@ -37,7 +37,7 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 printf 'font pango:monospace 8\n' > "$tmp/i3.conf"
-Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp -ac \
+Xvfb -displayfd 3 -screen 0 2880x1800x24 -nolisten tcp -ac \
     3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 &
 xvfb_pid=$!
 tries=0

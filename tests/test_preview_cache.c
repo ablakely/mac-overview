@@ -127,20 +127,30 @@ static void test_total_memory_and_entry_bounds(void)
     struct preview_cache *cache = preview_cache_new();
     GBytes *snapshot = pixels_new(MAC_OVERVIEW_PREVIEW_MAX_BYTES);
     GError *error = NULL;
-    for (guint32 id = 1; id <= 4; id++)
+    guint32 maximum_snapshots = MAC_OVERVIEW_PREVIEW_CACHE_MAX_BYTES /
+                               MAC_OVERVIEW_PREVIEW_MAX_BYTES;
+    for (guint32 id = 1; id <= maximum_snapshots; id++)
         g_assert_true(preview_cache_store_live(cache, id, 1, 2, 2, TRUE,
                                                 snapshot, &error));
     g_assert_no_error(error);
+    guint32 next_id = maximum_snapshots + 1U;
+    gsize remainder = MAC_OVERVIEW_PREVIEW_CACHE_MAX_BYTES -
+                      maximum_snapshots * MAC_OVERVIEW_PREVIEW_MAX_BYTES;
+    GBytes *remainder_pixels = pixels_new(remainder);
+    g_assert_true(preview_cache_store_live(cache, next_id, 1, 1, 1, TRUE,
+                                            remainder_pixels, &error));
+    g_assert_no_error(error);
     GBytes *small = pixels_new(1);
-    g_assert_false(preview_cache_store_live(cache, 5, 1, 1, 1, TRUE,
-                                             small, &error));
+    g_assert_false(preview_cache_store_live(cache, next_id + 1U, 1, 1, 1,
+                                             TRUE, small, &error));
     g_assert_nonnull(error);
     g_clear_error(&error);
     preview_cache_invalidate(cache, 1);
-    g_assert_true(preview_cache_store_live(cache, 5, 1, 1, 1, TRUE,
-                                            small, &error));
+    g_assert_true(preview_cache_store_live(cache, next_id + 1U, 1, 1, 1,
+                                            TRUE, small, &error));
     g_assert_no_error(error);
     g_bytes_unref(small);
+    g_bytes_unref(remainder_pixels);
     g_bytes_unref(snapshot);
     preview_cache_free(cache);
 

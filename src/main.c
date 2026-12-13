@@ -7,6 +7,7 @@
 #include "i3_layout.h"
 #include "i3_search.h"
 #include "i3_session.h"
+#include "preview_surface.h"
 #ifdef HAVE_PREVIEW_PROVIDER
 #include "preview_provider.h"
 #endif
@@ -414,45 +415,6 @@ static void remember_preview_image(struct app_state *state, gpointer key,
         gpointer oldest = g_queue_pop_head(state->preview_image_order);
         g_hash_table_remove(state->preview_images, oldest);
     }
-}
-
-static cairo_surface_t *preview_surface_new(
-    const struct preview_cache_entry *entry)
-{
-    if (!entry || !entry->pixels || !entry->width || !entry->height)
-        return NULL;
-    gsize bytes_length = 0;
-    const guint8 *pixels = g_bytes_get_data(entry->pixels, &bytes_length);
-    guint64 expected = (guint64)entry->width * entry->height * 4U;
-    if (!pixels || expected != bytes_length) return NULL;
-    guint scale_width = MAX(1U, MIN(256U, entry->width));
-    guint scale_height = MAX(1U, MIN(144U, entry->height));
-    gdouble scale = MIN((gdouble)scale_width / entry->width,
-                        (gdouble)scale_height / entry->height);
-    gint width = MAX(1, (gint)(entry->width * scale));
-    gint height = MAX(1, (gint)(entry->height * scale));
-    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
-                                                           width, height);
-    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
-        cairo_surface_destroy(surface);
-        return NULL;
-    }
-    guint8 *target = cairo_image_surface_get_data(surface);
-    gint stride = cairo_image_surface_get_stride(surface);
-    for (gint y = 0; y < height; y++) {
-        guint source_y = (guint)(((guint64)y * entry->height) / height);
-        guint32 *row = (guint32 *)(target + (gsize)y * (gsize)stride);
-        for (gint x = 0; x < width; x++) {
-            guint source_x = (guint)(((guint64)x * entry->width) / width);
-            gsize offset = ((gsize)source_y * entry->width + source_x) * 4U;
-            row[x] = ((guint32)pixels[offset + 3U] << 24) |
-                     ((guint32)pixels[offset] << 16) |
-                     ((guint32)pixels[offset + 1U] << 8) |
-                     (guint32)pixels[offset + 2U];
-        }
-    }
-    cairo_surface_mark_dirty(surface);
-    return surface;
 }
 
 static void queue_miniature_draws(GtkWidget *widget)
