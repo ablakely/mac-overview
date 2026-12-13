@@ -5,6 +5,9 @@
 #include <sys/un.h>
 
 static char connect_task_tag;
+static char query_task_tag;
+static const gchar query_busy_key[] = "mac-overview-i3-query-busy";
+static GMutex query_busy_mutex;
 
 struct read_context {
     GTask *task;
@@ -194,6 +197,7 @@ void i3_ipc_connect_unix_async(const gchar *path, GCancellable *cancellable,
                                GAsyncReadyCallback callback, gpointer user_data)
 {
     GSocketClient *client = g_socket_client_new();
+    g_socket_client_set_timeout(client, 5);
     GTask *task = g_task_new(client, cancellable, callback, user_data);
     g_task_set_source_tag(task, &connect_task_tag);
     gsize path_length = path ? strlen(path) : 0;
@@ -216,5 +220,101 @@ GSocketConnection *i3_ipc_connect_unix_finish(GAsyncResult *result, GError **err
     g_return_val_if_fail(G_IS_TASK(result), NULL);
     g_return_val_if_fail(g_task_get_source_tag(G_TASK(result)) ==
                          &connect_task_tag, NULL);
+    return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+struct query_context {
+    GTask *task;
+    uint32_t expected_type;
+};
+
+static void query_complete(struct query_context *context,
+                           struct i3_ipc_message *message, GError *error)
+{
+    GIOStream *connection = G_IO_STREAM(g_task_get_source_object(context->task));
+    g_mutex_lock(&query_busy_mutex);
+    g_object_set_data(G_OBJECT(connection), query_busy_key, NULL);
+    g_mutex_unlock(&query_busy_mutex);
+    if (error) g_task_return_error(context->task, error);
+    else g_task_return_pointer(context->task, message,
+                               (GDestroyNotify)i3_ipc_message_free);
+    g_object_unref(context->task);
+    g_free(context);
+}
+
+static void query_read_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    struct query_context *context = user_data;
+    GError *error = NULL;
+    struct i3_ipc_message *message = i3_ipc_read_message_finish(G_INPUT_STREAM(source),
+                                                               result, &error);
+    if (!message) {
+        query_complete(context, NULL, error);
+        return;
+    }
+    if (message->message_type != context->expected_type) {
+        i3_ipc_message_free(message);
+        query_complete(context, NULL, g_error_new_literal(G_IO_ERROR,
+            G_IO_ERROR_INVALID_DATA, "i3 IPC reply type does not match request"));
+        return;
+    }
+    query_complete(context, message, NULL);
+}
+
+static void query_write_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    struct query_context *context = user_data;
+    GError *error = NULL;
+    if (!i3_ipc_write_request_finish(G_OUTPUT_STREAM(source), result, &error)) {
+        query_complete(context, NULL, error);
+        return;
+    }
+    GIOStream *connection = G_IO_STREAM(g_task_get_source_object(context->task));
+    i3_ipc_read_message_async(g_io_stream_get_input_stream(connection),
+                              G_PRIORITY_DEFAULT,
+                              g_task_get_cancellable(context->task),
+                              query_read_done, context);
+}
+
+void i3_ipc_query_async(GIOStream *connection, uint32_t message_type,
+                        const uint8_t *payload, size_t payload_length,
+                        GCancellable *cancellable, GAsyncReadyCallback callback,
+                        gpointer user_data)
+{
+    g_return_if_fail(G_IS_IO_STREAM(connection));
+    GTask *task = g_task_new(connection, cancellable, callback, user_data);
+    g_task_set_source_tag(task, &query_task_tag);
+    g_mutex_lock(&query_busy_mutex);
+    gboolean busy = g_object_get_data(G_OBJECT(connection), query_busy_key) != NULL;
+    if (!busy) g_object_set_data(G_OBJECT(connection), query_busy_key, GINT_TO_POINTER(1));
+    g_mutex_unlock(&query_busy_mutex);
+    if (busy) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_PENDING,
+                                "another i3 IPC query is already pending");
+        g_object_unref(task);
+        return;
+    }
+    struct query_context *context = g_try_malloc0(sizeof(*context));
+    if (!context) {
+        g_mutex_lock(&query_busy_mutex);
+        g_object_set_data(G_OBJECT(connection), query_busy_key, NULL);
+        g_mutex_unlock(&query_busy_mutex);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                                "unable to allocate i3 IPC query state");
+        g_object_unref(task);
+        return;
+    }
+    context->task = task;
+    context->expected_type = message_type;
+    i3_ipc_write_request_async(g_io_stream_get_output_stream(connection), message_type,
+                               payload, payload_length, G_PRIORITY_DEFAULT, cancellable,
+                               query_write_done, context);
+}
+
+struct i3_ipc_message *i3_ipc_query_finish(GIOStream *connection,
+                                          GAsyncResult *result, GError **error)
+{
+    g_return_val_if_fail(g_task_is_valid(result, connection), NULL);
+    g_return_val_if_fail(g_task_get_source_tag(G_TASK(result)) == &query_task_tag, NULL);
     return g_task_propagate_pointer(G_TASK(result), error);
 }
