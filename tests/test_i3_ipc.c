@@ -126,6 +126,16 @@ static void test_encode_bounds(void)
     g_bytes_unref(empty);
 }
 
+static void test_retry_backoff_bounds(void)
+{
+    g_assert_cmpuint(i3_ipc_retry_delay_ms(0), ==, 250);
+    g_assert_cmpuint(i3_ipc_retry_delay_ms(1), ==, 500);
+    g_assert_cmpuint(i3_ipc_retry_delay_ms(2), ==, 1000);
+    g_assert_cmpuint(i3_ipc_retry_delay_ms(6), ==, 16000);
+    g_assert_cmpuint(i3_ipc_retry_delay_ms(7), ==, I3_IPC_RETRY_MAX_MS);
+    g_assert_cmpuint(i3_ipc_retry_delay_ms(G_MAXUINT), ==, I3_IPC_RETRY_MAX_MS);
+}
+
 static void test_stream_split_and_coalesced(void)
 {
     struct i3_ipc_stream stream;
@@ -538,6 +548,7 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-ipc/coalesced-frames", test_coalesced_frames);
     g_test_add_func("/i3-ipc/encode-request", test_encode_request);
     g_test_add_func("/i3-ipc/encode-bounds", test_encode_bounds);
+    g_test_add_func("/i3-ipc/retry-backoff", test_retry_backoff_bounds);
     g_test_add_func("/i3-ipc/stream-split-coalesced", test_stream_split_and_coalesced);
     g_test_add_func("/i3-ipc/stream-errors", test_stream_rejects_bad_frame_and_overflow);
     g_test_add_func("/i3-ipc/async-io", test_async_io);
