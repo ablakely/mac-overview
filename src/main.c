@@ -879,8 +879,9 @@ static void request_preview(struct app_state *state, guint32 window_id,
     struct preview_damage_watch *watch = damage_watch_for_window(state,
                                                                   window_id);
     if (watch) watch->dirty = FALSE;
-    g_debug("preview capture requested for visible X11 window %u generation %" G_GUINT64_FORMAT,
-            window_id, *generation);
+    g_debug("preview capture requested for visible X11 window %u generation %"
+            G_GUINT64_FORMAT " outstanding=%u", window_id, *generation,
+            state->outstanding_previews);
     preview_provider_capture_visible_async(NULL, window_id, *generation,
         state->preview_cancellable, preview_capture_done, context);
 }

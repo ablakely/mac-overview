@@ -170,3 +170,10 @@ The animation benchmark reverses an in-progress close and checks that a fresh en
 - The Xvfb+i3+Picom UI fixture now distinguishes capture requests from asynchronous capture completions. It permits an already-running visible capture to complete as a cached hidden preview, and asserts a repaint while hidden does not start a new request. This corrected a timing-sensitive test that had mistaken a delayed valid completion for a hidden capture.
 - Normal, ASan/UBSan (`detect_leaks=0`), and GCC analyzer Meson suites pass 10/10. The private visible/live, resize, hidden/cached, hidden repaint, and visible-return GTK fixture passes in all three variants. It confirms the tested workspace request path and stale completion behavior with synthetic clients.
 - Next: inspect redraw/texture costs under synthetic damage bursts and visible multi-window load, then prepare physical Retina/Intel and Touchégg qualification as the hardware boundary; do not alter the active display session.
+
+## Multi-window capture queue and XDamage burst (2026-12-13)
+
+- Extended the synthetic X11 probe with `fixture-many N` for 1–32 disposable clients and added `tests/run-preview-stress-xvfb.sh`.
+- The fixture maps eight visible clients, waits for every thumbnail to enter the GTK preview cache, records the maximum in-flight count, then emits 12 repaint rounds across all clients. MacOverview drained the initial queue and serviced the damage burst while remaining at or below four in-flight capture/conversion operations.
+- Stress fixture passed on normal, ASan/UBSan (`detect_leaks=0`), and GCC analyzer binaries. All ten Meson tests pass in normal, ASan/UBSan, and analyzer builds. This verifies bounded queueing and eventual refresh under this synthetic workload; it does not qualify sustained frame rate, native capture latency, or real GPU performance.
+- Next: measure per-client capture and refresh timing/drop behavior in the stress harness, then stop MacOverview hardware claims at the physical Retina/Touchégg qualification boundary and transition to reviewing the preserved MacConnect repository/research.

@@ -53,7 +53,7 @@ static void async_store_done(GObject *source, GAsyncResult *result,
     g_main_loop_quit(capture->loop);
 }
 
-static int run_fixture(void)
+static int run_fixture(guint count)
 {
     xcb_connection_t *connection = xcb_connect(NULL, NULL);
     if (!connection || xcb_connection_has_error(connection)) return 3;
@@ -63,29 +63,39 @@ static int run_fixture(void)
         xcb_disconnect(connection);
         return 3;
     }
-    xcb_window_t window = xcb_generate_id(connection);
-    xcb_create_window(connection, XCB_COPY_FROM_PARENT, window,
-        screens.data->root, 20, 20, 640, 480, 0,
-        XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, NULL);
-    const char title[] = "MacOverview Synthetic Probe";
     xcb_intern_atom_reply_t *name = xcb_intern_atom_reply(connection,
         xcb_intern_atom(connection, 0, 7, "WM_NAME"), NULL);
     xcb_intern_atom_reply_t *string = xcb_intern_atom_reply(connection,
         xcb_intern_atom(connection, 0, 6, "STRING"), NULL);
-    if (!name || !string) {
+    if (!name || !string || count == 0U || count > 32U) {
         free(name);
         free(string);
-        xcb_destroy_window(connection, window);
         xcb_disconnect(connection);
         return 3;
     }
-    xcb_change_property(connection, XCB_PROP_MODE_REPLACE, window,
-        name->atom, string->atom, 8, sizeof(title) - 1, title);
+    for (guint i = 0; i < count; i++) {
+        xcb_window_t window = xcb_generate_id(connection);
+        xcb_create_window(connection, XCB_COPY_FROM_PARENT, window,
+            screens.data->root, (int16_t)(20U + i * 4U),
+            (int16_t)(20U + i * 4U), 640, 480, 0,
+            XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, NULL);
+        char title[64];
+        int title_length = snprintf(title, sizeof(title),
+            "MacOverview Synthetic Probe %u", i + 1U);
+        if (title_length < 0 || (gsize)title_length >= sizeof(title)) {
+            free(name);
+            free(string);
+            xcb_disconnect(connection);
+            return 3;
+        }
+        xcb_change_property(connection, XCB_PROP_MODE_REPLACE, window,
+            name->atom, string->atom, 8, (uint32_t)title_length, title);
+        xcb_map_window(connection, window);
+        g_print("%u\n", window);
+    }
     free(name);
     free(string);
-    xcb_map_window(connection, window);
     xcb_flush(connection);
-    g_print("%u\n", window);
     fflush(stdout);
     for (;;) pause();
 }
@@ -582,7 +592,13 @@ static int compositor_ready(void)
 int main(int argc, char **argv)
 {
     if (argc == 2 && g_strcmp0(argv[1], "fixture") == 0)
-        return run_fixture();
+        return run_fixture(1U);
+    if (argc == 3 && g_strcmp0(argv[1], "fixture-many") == 0) {
+        char *end = NULL;
+        unsigned long count = strtoul(argv[2], &end, 10);
+        if (!end || *end || count == 0UL || count > 32UL) return 2;
+        return run_fixture((guint)count);
+    }
     if (argc == 2 && g_strcmp0(argv[1], "compositor-ready") == 0)
         return compositor_ready();
     if (argc == 3 && g_strcmp0(argv[1], "resize") == 0) {
