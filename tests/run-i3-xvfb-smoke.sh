@@ -113,6 +113,54 @@ done
 
 echo "controlled Xvfb+i3 application startup passed"
 if command -v xdotool >/dev/null 2>&1; then
+    if command -v xclip >/dev/null 2>&1; then
+        python3 -c 'print("x" * 4097, end="")' > "$tmp/oversized-workspace"
+        DISPLAY=$display xclip -selection clipboard -i "$tmp/oversized-workspace" \
+            >/dev/null 2>&1 &
+        clipboard_pid=$!
+        window_id=$(DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" \
+            env -u I3SOCK i3-msg -t get_tree | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+while todo:
+    node = todo.pop()
+    if (node.get("window_properties") or {}).get("title") == "MacOverview":
+        print(node["window"])
+        break
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+')
+        DISPLAY=$display xdotool mousemove --window "$window_id" 220 165 click 1 \
+            key ctrl+a key ctrl+v
+        sleep 0.2
+        DISPLAY=$display xdotool key Tab Return
+        sleep 0.2
+        if ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+            i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+found = False
+while todo:
+    node = todo.pop()
+    if (node.get("window_properties") or {}).get("title") == "MacOverview":
+        found = True
+        break
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(0 if found else 1)
+'; then
+            echo "oversized workspace rejection closed MacOverview" >&2
+            cat "$tmp/app.log" >&2
+            exit 1
+        fi
+        kill "$clipboard_pid" 2>/dev/null || true
+        wait "$clipboard_pid" 2>/dev/null || true
+        echo "oversized workspace rejection left MacOverview open"
+    else
+        echo "xclip unavailable; skipped oversized-command rejection input check"
+    fi
     DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
         xdotool key --clearmodifiers Escape
     tries=0
