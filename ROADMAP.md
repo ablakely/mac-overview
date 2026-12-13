@@ -8,7 +8,7 @@ The first visible milestone is an overview of i3 workspaces and their tiling str
 
 ## Current state
 
-The repository bootstrap contains a GTK 4 application shell and bounded i3 IPC framing module with synthetic unit tests. No real i3 IPC connection, workspace overview, window action, preview capture, gesture binding, or animation is implemented. No desktop session has been accessed by the synthetic tests.
+The repository bootstrap contains a GTK 4 application shell and bounded i3 IPC header/frame decoder. The decoder exposes payload bytes only after a complete frame is buffered and reports consumed length so callers can parse coalesced frames. Eight synthetic cases cover header validation, payload bounds, partial bodies, complete bodies, and coalesced frames. No real i3 IPC connection, workspace overview, window action, preview capture, gesture binding, or animation is implemented. No desktop session has been accessed by the synthetic tests.
 
 Chosen project license: MIT, matching the MacControl owner's existing macfand license and attribution.
 
