@@ -1,0 +1,114 @@
+#!/bin/sh
+set -eu
+
+if [ "${MACOVERVIEW_BENCH_INNER:-0}" != 1 ]; then
+    command -v dbus-run-session >/dev/null 2>&1 || {
+        echo "missing dbus-run-session" >&2
+        exit 77
+    }
+    exec dbus-run-session -- env MACOVERVIEW_BENCH_INNER=1 "$0" "$@"
+fi
+
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    echo "usage: $0 /path/to/mac-overview [--picom]" >&2
+    exit 2
+fi
+app=$1
+picom_enabled=0
+if [ "$#" -eq 2 ]; then
+    [ "$2" = --picom ] || { echo "unknown option: $2" >&2; exit 2; }
+    picom_enabled=1
+fi
+for tool in Xvfb i3 i3-msg; do
+    command -v "$tool" >/dev/null 2>&1 || {
+        echo "missing benchmark tool: $tool" >&2
+        exit 77
+    }
+done
+if [ "$picom_enabled" -eq 1 ]; then
+    command -v picom >/dev/null 2>&1 || {
+        echo "missing picom" >&2
+        exit 77
+    }
+fi
+test -x "$app" || { echo "MacOverview executable missing: $app" >&2; exit 2; }
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/mac-overview-animation.XXXXXX")
+mkdir -m 700 "$tmp/runtime"
+xvfb_pid=
+i3_pid=
+picom_pid=
+app_pid=
+cleanup() {
+    [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
+    [ -z "$picom_pid" ] || kill "$picom_pid" 2>/dev/null || true
+    [ -z "$i3_pid" ] || kill "$i3_pid" 2>/dev/null || true
+    [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
+    [ -z "$app_pid" ] || wait "$app_pid" 2>/dev/null || true
+    [ -z "$picom_pid" ] || wait "$picom_pid" 2>/dev/null || true
+    [ -z "$i3_pid" ] || wait "$i3_pid" 2>/dev/null || true
+    [ -z "$xvfb_pid" ] || wait "$xvfb_pid" 2>/dev/null || true
+    rm -rf "$tmp"
+}
+trap cleanup EXIT HUP INT TERM
+
+printf 'font pango:monospace 8\nipc-socket %s/i3.sock\n' "$tmp" > "$tmp/i3.conf"
+Xvfb -displayfd 3 -screen 0 2880x1800x24 -nolisten tcp -ac \
+    3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 &
+xvfb_pid=$!
+tries=0
+while [ ! -s "$tmp/display" ]; do
+    kill -0 "$xvfb_pid" 2>/dev/null || { cat "$tmp/xvfb.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || { echo "Xvfb did not start" >&2; exit 1; }
+    sleep 0.05
+done
+display=":$(cat "$tmp/display")"
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3 --shmlog-size=0 --config "$tmp/i3.conf" >"$tmp/i3.log" 2>&1 &
+i3_pid=$!
+tries=0
+while ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_workspaces >/dev/null 2>&1; do
+    kill -0 "$i3_pid" 2>/dev/null || { cat "$tmp/i3.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || { echo "i3 IPC did not start" >&2; exit 1; }
+    sleep 0.05
+done
+if [ "$picom_enabled" -eq 1 ]; then
+    DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" picom \
+        --backend xrender --config /dev/null --log-level=warn \
+        >"$tmp/picom.log" 2>&1 &
+    picom_pid=$!
+    sleep 0.2
+fi
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GSK_RENDERER=cairo \
+    MACOVERVIEW_FRAME_METRICS=1 env -u I3SOCK "$app" >"$tmp/app.log" 2>&1 &
+app_pid=$!
+tries=0
+while ! grep -q 'animation-frame-metrics transition=entry' "$tmp/app.log"; do
+    kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 150 ] || {
+        echo "entry animation metrics were not emitted" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK "$app" --toggle
+tries=0
+while ! grep -q 'animation-frame-metrics transition=exit' "$tmp/app.log"; do
+    kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 150 ] || {
+        echo "exit animation metrics were not emitted" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+printf 'renderer=Cairo display=%sx%s picom=%s\n' 2880 1800 \
+    "$([ "$picom_enabled" -eq 1 ] && echo enabled || echo disabled)"
+grep 'animation-frame-metrics' "$tmp/app.log"
+echo "Synthetic 2880x1800 measurements only; no physical Retina/GPU qualification."

@@ -1,6 +1,8 @@
 #include <gtk/gtk.h>
 #include <glib-unix.h>
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "i3_layout.h"
 #include "i3_search.h"
@@ -24,8 +26,14 @@ struct app_state {
     gboolean animation_closing;
     guint animation_tick;
     gint64 animation_start_us;
+    gint64 animation_last_frame_us;
     double animation_from;
     double animation_to;
+    gboolean frame_metrics_enabled;
+    guint frame_update_count;
+    guint missed_60hz_deadlines;
+    guint frame_interval_count;
+    guint32 frame_intervals_us[512];
 #ifdef HAVE_PREVIEW_PROVIDER
     struct preview_cache *preview_cache;
     GCancellable *preview_cancellable;
@@ -97,12 +105,48 @@ static void move_window_clicked(GtkButton *button, gpointer user_data);
 
 #define OVERVIEW_TRANSITION_DURATION_US 180000
 
+static int compare_frame_interval(const void *left, const void *right)
+{
+    guint32 a = *(const guint32 *)left;
+    guint32 b = *(const guint32 *)right;
+    return (a > b) - (a < b);
+}
+
+static void report_animation_metrics(const struct app_state *state)
+{
+    if (!state->frame_metrics_enabled) return;
+    guint32 sorted[512];
+    guint32 p50 = 0U, p95 = 0U, maximum = 0U;
+    guint count = state->frame_interval_count;
+    memcpy(sorted, state->frame_intervals_us,
+           count * sizeof(state->frame_intervals_us[0]));
+    qsort(sorted, count, sizeof(sorted[0]), compare_frame_interval);
+    if (count) {
+        p50 = sorted[(count - 1U) / 2U];
+        p95 = sorted[(guint)((count - 1U) * 0.95)];
+        maximum = sorted[count - 1U];
+    }
+    g_message("animation-frame-metrics transition=%s frames=%u samples=%u p50-us=%u p95-us=%u max-us=%u over-16.67ms=%u reduced-motion=%d",
+        state->animation_closing ? "exit" : "entry",
+        state->frame_update_count, count, p50, p95, maximum,
+        state->missed_60hz_deadlines, !state->animation_enabled);
+}
+
 static gboolean overview_animation_tick(GtkWidget *widget,
                                         GdkFrameClock *frame_clock,
                                         gpointer user_data)
 {
     struct app_state *state = user_data;
     gint64 now = gdk_frame_clock_get_frame_time(frame_clock);
+    state->frame_update_count++;
+    if (state->animation_last_frame_us > 0 && now > state->animation_last_frame_us) {
+        gint64 delta = now - state->animation_last_frame_us;
+        if (state->frame_interval_count < G_N_ELEMENTS(state->frame_intervals_us))
+            state->frame_intervals_us[state->frame_interval_count++] =
+                delta > G_MAXUINT32 ? G_MAXUINT32 : (guint32)delta;
+        if (delta > 16667) state->missed_60hz_deadlines++;
+    }
+    state->animation_last_frame_us = now;
     if (state->animation_start_us == 0) state->animation_start_us = now;
     double distance = fabs(state->animation_to - state->animation_from);
     gint64 duration = (gint64)(OVERVIEW_TRANSITION_DURATION_US * distance);
@@ -115,6 +159,7 @@ static gboolean overview_animation_tick(GtkWidget *widget,
         (state->animation_to - state->animation_from) * eased);
     if (progress < 1.0) return G_SOURCE_CONTINUE;
     state->animation_tick = 0U;
+    report_animation_metrics(state);
     if (state->animation_closing) gtk_window_destroy(GTK_WINDOW(widget));
     return G_SOURCE_REMOVE;
 }
@@ -127,6 +172,10 @@ static void start_overview_animation(GtkWidget *widget,
     state->animation_from = gtk_widget_get_opacity(widget);
     state->animation_to = closing ? 0.0 : 1.0;
     state->animation_start_us = 0;
+    state->animation_last_frame_us = 0;
+    state->frame_update_count = 0U;
+    state->missed_60hz_deadlines = 0U;
+    state->frame_interval_count = 0U;
     if (state->animation_tick) return;
     state->animation_tick = gtk_widget_add_tick_callback(
         widget, overview_animation_tick, state, NULL);
@@ -1650,6 +1699,8 @@ static void activate(GtkApplication *application, gpointer user_data)
     if (settings) g_object_get(settings, "gtk-enable-animations",
                                &animations_enabled, NULL);
     state->animation_enabled = animations_enabled;
+    state->frame_metrics_enabled =
+        g_strcmp0(g_getenv("MACOVERVIEW_FRAME_METRICS"), "1") == 0;
     if (state->animation_enabled) gtk_widget_set_opacity(window, 0.0);
 #ifdef HAVE_PREVIEW_PROVIDER
     state->preview_cache = preview_cache_new();

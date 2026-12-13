@@ -83,7 +83,8 @@ Synthetic IPC tests validate focus, move, create, and rename commands. Controlle
 ### 4. Rendering and interaction
 
 - Compare GTK-native drawing with OpenGL composition using representative layouts and Retina-sized outputs.
-- Measure frame-time percentiles, missed 16.67 ms deadlines, input-to-present latency, startup cost, memory, and idle CPU with Picom enabled and disabled.
+- [x] Add opt-in frame-clock interval metrics and a repeatable 2880x1800 Xvfb benchmark with Picom enabled or disabled; record frame counts, interval percentiles, maximum interval, and intervals above 16.67 ms.
+- Measure input-to-present latency, startup cost, memory, and idle CPU with Picom enabled and disabled.
 - Target 60 Hz on Intel Iris Pro only as an unqualified target until measured.
 - [x] Add frame-clock entry/exit fades with smoothstep easing and honor GTK's `gtk-enable-animations` reduced-motion setting.
 - [x] Add single-instance `mac-overview --toggle` for external launchers and optional Touchégg command bindings.
@@ -120,4 +121,8 @@ The cached-thumbnail UI fixture now keeps both workspace rows visible on a priva
 
 The private preview UI fixture now restarts i3 on its fixed test IPC socket after proving hidden-workspace behavior. It verifies the reconnect invalidates cached preview generations and triggers a fresh capture while preserving synthetic clients. Normal, ASan/UBSan, and analyzer Xvfb+i3+Picom runs passed. These synthetic checks do not qualify live Picom/Touchégg behavior or native Retina frame pacing.
 
-Physical Touchégg delivery and animation frame pacing remain unqualified. The Xvfb display uses Cairo and cannot qualify Retina/Intel Iris Pro performance, sustained high-motion throughput, or 60 Hz deadlines. Next: measure per-frame update cost and idle overhead with synthetic layouts, then add a repeatable native-resolution benchmark design for a separately scheduled real-panel qualification.
+Physical Touchégg delivery and native animation frame pacing remain unqualified. The Xvfb display uses Cairo and cannot qualify Retina/Intel Iris Pro performance, sustained high-motion throughput, or 60 Hz deadlines. Next: measure input-to-present latency, startup cost, idle CPU, and memory in isolated fixtures, then schedule real-panel qualification separately.
+
+The new benchmark emits opt-in GDK frame-clock metrics and ran on a synthetic 2880x1800 Cairo Xvfb display with Picom off and on. Each transition delivered five GTK updates; observed interval medians were about 33–50 ms, with maxima about 67–83 ms and three intervals over 16.67 ms. Xvfb reported no DRI3 device, so these are a fixture baseline only and do not qualify the Iris Pro panel path. The current harness covers animation frame intervals, not input-to-present latency, startup cost, memory, or idle CPU. Physical Touchégg delivery and native Retina performance remain outstanding.
+
+The 2880x1800 benchmark also passed in ASan/UBSan and GCC analyzer builds. Across the synthetic runs, entry and exit transitions produced five to six frame updates, interval medians of 33–50 ms, and maxima of 50–83 ms. Cairo Xvfb is below the 60 Hz target in this setup; no hardware performance claim is made.
