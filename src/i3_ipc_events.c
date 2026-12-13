@@ -23,7 +23,8 @@ struct i3_ipc_event_session {
     gint stopped;
     gchar *socket_path;
     guint retry_index;
-    guint retry_source;
+    GSource *retry_source;
+    GMainContext *context;
     GCancellable *connect_cancellable;
     GSocketConnection *connection;
     struct i3_ipc_event_watch *watch;
@@ -228,6 +229,7 @@ static void event_session_unref(struct i3_ipc_event_session *session)
     if (!g_atomic_int_dec_and_test(&session->references)) return;
     g_clear_object(&session->connect_cancellable);
     g_clear_object(&session->connection);
+    g_clear_pointer(&session->context, g_main_context_unref);
     g_free(session->socket_path);
     g_free(session);
 }
@@ -264,9 +266,13 @@ static void event_session_schedule_retry(struct i3_ipc_event_session *session)
     if (g_atomic_int_get(&session->stopped) || session->retry_source) return;
     guint delay = i3_ipc_retry_delay_ms(session->retry_index);
     if (session->retry_index < G_MAXUINT) session->retry_index++;
-    session->retry_source = g_timeout_add_full(G_PRIORITY_DEFAULT, delay,
-        event_session_retry_ready, event_session_ref(session),
-        (GDestroyNotify)event_session_unref);
+    GSource *source = g_timeout_source_new(delay);
+    g_source_set_priority(source, G_PRIORITY_DEFAULT);
+    g_source_set_callback(source, event_session_retry_ready,
+        event_session_ref(session), (GDestroyNotify)event_session_unref);
+    session->retry_source = g_source_ref(source);
+    g_source_attach(source, session->context);
+    g_source_unref(source);
 }
 
 static void event_session_report_error(struct i3_ipc_event_session *session,
@@ -370,7 +376,9 @@ static void event_session_connect(struct i3_ipc_event_session *session)
 static gboolean event_session_retry_ready(gpointer user_data)
 {
     struct i3_ipc_event_session *session = user_data;
-    session->retry_source = 0;
+    GSource *source = session->retry_source;
+    session->retry_source = NULL;
+    if (source) g_source_unref(source);
     event_session_connect(session);
     return G_SOURCE_REMOVE;
 }
@@ -386,6 +394,7 @@ struct i3_ipc_event_session *i3_ipc_event_session_start(
     if (!session) return NULL;
     session->references = 1;
     session->socket_path = g_strdup(socket_path);
+    session->context = g_main_context_ref_thread_default();
     session->event_callback = event_callback;
     session->error_callback = error_callback;
     session->user_data = user_data;
@@ -398,9 +407,10 @@ void i3_ipc_event_session_stop(struct i3_ipc_event_session *session)
     if (!session || !g_atomic_int_compare_and_exchange(&session->stopped, FALSE, TRUE))
         return;
     if (session->retry_source) {
-        guint source = session->retry_source;
-        session->retry_source = 0;
-        g_source_remove(source);
+        GSource *source = session->retry_source;
+        session->retry_source = NULL;
+        g_source_destroy(source);
+        g_source_unref(source);
     }
     if (session->connect_cancellable)
         g_cancellable_cancel(session->connect_cancellable);
