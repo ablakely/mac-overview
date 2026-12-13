@@ -90,7 +90,7 @@ Synthetic IPC tests validate focus, move, create, and rename commands. Controlle
 - [x] Build with makepkg against a local Git source mirror; inspect package metadata and staged executable, desktop entry, and license paths.
 - [x] Validate makepkg source retrieval from the public URL; all eight Meson tests pass and package metadata/archive contents were inspected.
 - [x] Install and remove the package in a disposable `fakeroot pacman --root` under `/tmp`; verify the executable and desktop entry are removed. No host files or package database were touched; dependencies were skipped inside the empty root with `-Udd`.
-- [x] Upgrade v1 to v233 and remove it in a disposable `fakeroot pacman --root`; confirm an unmanaged sentinel survives and package-owned files are removed. Dependencies were skipped inside the isolated root, and no host files or package database were touched. The package contains no user configuration.
+- [x] Upgrade v254 to v255 and remove it in a disposable `fakeroot pacman --root`; confirm an unmanaged sentinel survives and package-owned files are removed. Dependencies were skipped inside the isolated root, and no host files or package database were touched. The package contains no user configuration.
 - [x] Keep Xorg/i3 as optional runtime integration; do not require Apple hardware or a custom kernel.
 - [x] Keep X11, XComposite, XDamage, XCB, XCB-Composite, and XCB-Damage development dependencies optional for preview helpers; the application remains independent of them. A pkg-config fixture with XCB-Damage unavailable confirmed the application build and all seven non-compositor Meson tests still pass.
 - mac-applet may expose preferences later, but MacOverview remains independently usable.
