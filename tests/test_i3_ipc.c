@@ -408,6 +408,29 @@ static void test_concurrent_query_rejected(void)
     g_object_unref(connection); g_main_loop_unref(context.loop);
 }
 
+static void test_event_classification_and_subscription_ack(void)
+{
+    struct i3_ipc_message message = {.message_type = I3_IPC_GET_TREE};
+    g_assert_false(i3_ipc_message_is_event(&message));
+    message.message_type = I3_IPC_EVENT_MASK | 3U;
+    g_assert_true(i3_ipc_message_is_event(&message));
+    g_assert_false(i3_ipc_message_is_event(NULL));
+
+    GError *error = NULL;
+    const gchar *accepted = "{\"success\":true}";
+    g_assert_true(i3_ipc_subscription_succeeded((const uint8_t *)accepted,
+                                                strlen(accepted), &error));
+    g_assert_no_error(error);
+    const gchar *denied = "{\"success\":false}";
+    g_assert_false(i3_ipc_subscription_succeeded((const uint8_t *)denied,
+                                                 strlen(denied), &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED); g_clear_error(&error);
+    const gchar *malformed = "[]";
+    g_assert_false(i3_ipc_subscription_succeeded((const uint8_t *)malformed,
+                                                 strlen(malformed), &error));
+    g_assert_nonnull(error); g_clear_error(&error);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -427,5 +450,6 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-ipc/async-unix-connect", test_async_unix_connect);
     g_test_add_func("/i3-ipc/serialized-query", test_serialized_query);
     g_test_add_func("/i3-ipc/concurrent-query-rejected", test_concurrent_query_rejected);
+    g_test_add_func("/i3-ipc/event-subscription", test_event_classification_and_subscription_ack);
     return g_test_run();
 }
