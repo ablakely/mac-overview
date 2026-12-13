@@ -1,6 +1,7 @@
 #include "i3_tree.h"
 
 #include <json-glib/json-glib.h>
+#include <math.h>
 #include <string.h>
 
 enum { TREE_ERROR_INVALID, TREE_ERROR_LIMIT };
@@ -41,6 +42,57 @@ static gboolean optional_boolean(JsonObject *object, const gchar *key,
     return TRUE;
 }
 
+static gboolean optional_percent(JsonObject *object, gdouble *percent,
+                                 gboolean *has_percent, GError **error)
+{
+    JsonNode *value = json_object_get_member(object, "percent");
+    if (!value || JSON_NODE_HOLDS_NULL(value)) return TRUE;
+    if (!JSON_NODE_HOLDS_VALUE(value) ||
+        (json_node_get_value_type(value) != G_TYPE_DOUBLE &&
+         json_node_get_value_type(value) != G_TYPE_INT64)) {
+        set_error(error, TREE_ERROR_INVALID, "i3 node percent field has the wrong type");
+        return FALSE;
+    }
+    if (json_node_get_value_type(value) == G_TYPE_DOUBLE)
+        *percent = json_node_get_double(value);
+    else
+        *percent = (gdouble)json_node_get_int(value);
+    if (!isfinite(*percent) || *percent < 0.0 || *percent > 1.0) {
+        set_error(error, TREE_ERROR_INVALID, "i3 node percent is outside [0,1]");
+        return FALSE;
+    }
+    *has_percent = TRUE;
+    return TRUE;
+}
+
+static gboolean parse_rect(JsonObject *object, struct i3_rect *rect, GError **error)
+{
+    JsonNode *value = json_object_get_member(object, "rect");
+    if (!value || JSON_NODE_HOLDS_NULL(value)) return TRUE;
+    if (!JSON_NODE_HOLDS_OBJECT(value)) {
+        set_error(error, TREE_ERROR_INVALID, "i3 node rect field is not an object");
+        return FALSE;
+    }
+    JsonObject *fields = json_node_get_object(value);
+    const gchar *keys[] = {"x", "y", "width", "height"};
+    gint64 *values[] = {&rect->x, &rect->y, &rect->width, &rect->height};
+    for (guint i = 0; i < G_N_ELEMENTS(keys); i++) {
+        JsonNode *field = json_object_get_member(fields, keys[i]);
+        if (!field || !JSON_NODE_HOLDS_VALUE(field) ||
+            json_node_get_value_type(field) != G_TYPE_INT64) {
+            set_error(error, TREE_ERROR_INVALID, "i3 node rect has a missing or invalid coordinate");
+            return FALSE;
+        }
+        *values[i] = json_node_get_int(field);
+    }
+    if (rect->width < 0 || rect->height < 0) {
+        set_error(error, TREE_ERROR_INVALID, "i3 node rect has a negative dimension");
+        return FALSE;
+    }
+    rect->valid = TRUE;
+    return TRUE;
+}
+
 void i3_tree_node_free(struct i3_tree_node *node)
 {
     if (!node) return;
@@ -76,7 +128,9 @@ static struct i3_tree_node *parse_node(JsonNode *json, guint depth,
         !optional_string(object, "name", &node->name, error) ||
         !optional_string(object, "layout", &node->layout, error) ||
         !optional_boolean(object, "focused", &node->focused, error) ||
-        !optional_boolean(object, "visible", &node->visible, error)) goto fail;
+        !optional_boolean(object, "visible", &node->visible, error) ||
+        !optional_percent(object, &node->percent, &node->has_percent, error) ||
+        !parse_rect(object, &node->rect, error)) goto fail;
 
     const gchar *keys[] = {"nodes", "floating_nodes"};
     GPtrArray *arrays[] = {node->nodes, node->floating_nodes};
