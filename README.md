@@ -21,7 +21,7 @@ See [ROADMAP.md](ROADMAP.md) for staged implementation and qualification criteri
 
 ## Build and test
 
-Dependencies: C compiler, Meson, Ninja, GTK 4, and GLib development files.
+Dependencies: C compiler, Meson, Ninja, GTK 4, GLib, and json-glib development files.
 
 ```sh
 meson setup build
