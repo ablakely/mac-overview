@@ -112,4 +112,36 @@ sys.exit(0 if found else 1)
 done
 
 echo "controlled Xvfb+i3 application startup passed"
+if command -v xdotool >/dev/null 2>&1; then
+    DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+        xdotool key --clearmodifiers Escape
+    tries=0
+    while DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+        i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+found = False
+while todo:
+    node = todo.pop()
+    props = node.get("window_properties") or {}
+    if props.get("title") == "MacOverview":
+        found = True
+        break
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(0 if found else 1)
+'; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 50 ] || {
+            echo "Escape did not dismiss MacOverview" >&2
+            cat "$tmp/app.log" >&2
+            exit 1
+        }
+        sleep 0.1
+    done
+    echo "Escape dismissal passed in isolated Xvfb+i3"
+else
+    echo "xdotool unavailable; skipped Escape input check"
+fi
 if [ -s "$tmp/app.log" ]; then cat "$tmp/app.log"; fi

@@ -45,6 +45,20 @@ static void node_focus_done(gboolean success, const GError *error,
                             gpointer user_data);
 static void move_window_clicked(GtkButton *button, gpointer user_data);
 
+static gboolean window_key_pressed(GtkEventControllerKey *controller,
+                                   guint keyval, guint keycode,
+                                   GdkModifierType modifiers,
+                                   gpointer user_data)
+{
+    (void)controller;
+    (void)keycode;
+    (void)modifiers;
+    struct app_state *state = user_data;
+    if (keyval != GDK_KEY_Escape) return FALSE;
+    if (state && !state->closed) gtk_window_close(state->window);
+    return TRUE;
+}
+
 static void set_status(struct app_state *state, const gchar *message)
 {
     gtk_label_set_text(GTK_LABEL(state->status), message);
@@ -899,6 +913,11 @@ static void activate(GtkApplication *application, gpointer user_data)
     g_signal_connect(state->search_entry, "search-changed",
                      G_CALLBACK(search_changed), state);
     g_signal_connect(window, "close-request", G_CALLBACK(close_requested), state);
+
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(window_key_pressed), state);
+    gtk_widget_add_controller(window, keys);
 
     gtk_window_present(GTK_WINDOW(window));
     discover_i3_socket(GTK_WINDOW(window));
