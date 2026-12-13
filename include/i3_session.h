@@ -42,6 +42,9 @@ void i3_workspace_session_create_async(struct i3_workspace_session *session,
 void i3_workspace_session_rename_current_async(
     struct i3_workspace_session *session, const gchar *workspace_name,
     i3_workspace_command_callback callback, gpointer user_data);
+/* Focus a runtime i3 container by its positive con_id. */
+void i3_workspace_session_focus_node_async(struct i3_workspace_session *session,
+    gint64 node_id, i3_workspace_command_callback callback, gpointer user_data);
 void i3_workspace_session_move_node_async(struct i3_workspace_session *session,
     gint64 node_id, const gchar *workspace_name,
     i3_workspace_command_callback callback, gpointer user_data);
