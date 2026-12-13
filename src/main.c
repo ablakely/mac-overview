@@ -7,6 +7,7 @@ struct app_state {
     GtkWindow *window;
     GtkWidget *status;
     GtkWidget *workspace_list;
+    GtkWidget *move_target;
     struct i3_workspace_session *session;
     struct i3_tree_node *tree;
     gboolean closed;
@@ -196,6 +197,20 @@ static void snapshot_received(const struct i3_tree_node *tree,
     }
     i3_tree_node_free(state->tree);
     state->tree = new_tree;
+    GtkStringList *move_names = gtk_string_list_new(NULL);
+    guint default_target = GTK_INVALID_LIST_POSITION;
+    for (guint i = 0; i < workspaces->len; i++) {
+        const struct i3_workspace *workspace = g_ptr_array_index(
+            (GPtrArray *)workspaces, i);
+        if (!workspace->name) continue;
+        gtk_string_list_append(move_names, workspace->name);
+        if (!workspace->focused && default_target == GTK_INVALID_LIST_POSITION)
+            default_target = g_list_model_get_n_items(G_LIST_MODEL(move_names)) - 1U;
+    }
+    gtk_drop_down_set_model(GTK_DROP_DOWN(state->move_target),
+                            G_LIST_MODEL(move_names));
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(state->move_target), default_target);
+    g_object_unref(move_names);
     clear_workspace_list(state);
     for (guint i = 0; i < workspaces->len; i++) {
         const struct i3_workspace *workspace = g_ptr_array_index((GPtrArray *)workspaces, i);
@@ -264,6 +279,108 @@ static void session_error(const GError *error, gpointer user_data)
     struct app_state *state = user_data;
     if (!state->closed)
         set_status(state, error ? error->message : "i3 session error");
+}
+
+struct move_context {
+    GtkWindow *window;
+    gchar *target_name;
+};
+
+struct focused_node {
+    const struct i3_tree_node *node;
+    const gchar *workspace_name;
+};
+
+static struct focused_node find_focused_node(const struct i3_tree_node *node,
+                                              const gchar *workspace_name,
+                                              guint depth)
+{
+    if (!node || depth > I3_TREE_MAX_DEPTH) return (struct focused_node){0};
+    if (g_strcmp0(node->type, "workspace") == 0)
+        workspace_name = node->name;
+    gboolean leaf = (!node->nodes || node->nodes->len == 0) &&
+                    (!node->floating_nodes || node->floating_nodes->len == 0);
+    if (leaf && node->focused && g_strcmp0(node->type, "con") == 0)
+        return (struct focused_node){node, workspace_name};
+    GPtrArray *arrays[] = {node->nodes, node->floating_nodes};
+    for (guint a = 0; a < G_N_ELEMENTS(arrays); a++) {
+        GPtrArray *array = arrays[a];
+        for (guint i = 0; array && i < array->len; i++) {
+            struct focused_node found = find_focused_node(
+                g_ptr_array_index(array, i), workspace_name, depth + 1U);
+            if (found.node) return found;
+        }
+    }
+    return (struct focused_node){0};
+}
+
+static void move_done(gboolean success, const GError *error, gpointer user_data)
+{
+    struct move_context *context = user_data;
+    struct app_state *state = g_object_get_data(G_OBJECT(context->window),
+                                                "macoverview-state");
+    if (state && !state->closed) {
+        if (success) {
+            gchar *message = g_strdup_printf("Moved focused container to %s",
+                                              context->target_name);
+            set_status(state, message ? message : "Container moved");
+            g_free(message);
+        } else {
+            set_status(state, error ? error->message : "i3 rejected the move");
+        }
+    }
+    g_free(context->target_name);
+    g_object_unref(context->window);
+    g_free(context);
+}
+
+static void move_focused_clicked(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    struct app_state *state = user_data;
+    if (!state->session || !state->tree) return;
+    guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(state->move_target));
+    GListModel *model = gtk_drop_down_get_model(GTK_DROP_DOWN(state->move_target));
+    GtkStringObject *item = selected != GTK_INVALID_LIST_POSITION
+        ? g_list_model_get_item(model, selected) : NULL;
+    const gchar *target = item ? gtk_string_object_get_string(item) : NULL;
+    if (!target) {
+        g_clear_object(&item);
+        set_status(state, "Choose a destination workspace first.");
+        return;
+    }
+    struct focused_node focused = find_focused_node(state->tree, NULL, 0);
+    if (!focused.node || !focused.workspace_name) {
+        g_object_unref(item);
+        set_status(state, "i3 has no focused window to move.");
+        return;
+    }
+    if (g_strcmp0(target, focused.workspace_name) == 0) {
+        g_object_unref(item);
+        set_status(state, "Choose a different destination workspace.");
+        return;
+    }
+    struct move_context *context = g_try_malloc0(sizeof(*context));
+    if (!context) {
+        g_object_unref(item);
+        set_status(state, "Not enough memory to request the move.");
+        return;
+    }
+    context->window = g_object_ref(state->window);
+    context->target_name = try_strdup(target);
+    if (!context->target_name) {
+        g_object_unref(context->window);
+        g_free(context);
+        g_object_unref(item);
+        set_status(state, "Not enough memory to copy destination name.");
+        return;
+    }
+    gchar *message = g_strdup_printf("Moving focused container to %s…", target);
+    set_status(state, message ? message : "Moving focused container…");
+    g_free(message);
+    i3_workspace_session_move_node_async(state->session, focused.node->id,
+        context->target_name, move_done, context);
+    g_object_unref(item);
 }
 
 static void workspace_focus_done(gboolean success, const GError *error,
@@ -407,6 +524,17 @@ static void activate(GtkApplication *application, gpointer user_data)
     gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
     gtk_widget_add_css_class(hint, "dim-label");
     gtk_box_append(GTK_BOX(box), hint);
+
+    GtkWidget *move_controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *move_label = gtk_label_new("Move focused container to");
+    gtk_box_append(GTK_BOX(move_controls), move_label);
+    state->move_target = gtk_drop_down_new(NULL, NULL);
+    gtk_widget_set_hexpand(state->move_target, TRUE);
+    gtk_box_append(GTK_BOX(move_controls), state->move_target);
+    GtkWidget *move_button = gtk_button_new_with_label("Move");
+    g_signal_connect(move_button, "clicked", G_CALLBACK(move_focused_clicked), state);
+    gtk_box_append(GTK_BOX(move_controls), move_button);
+    gtk_box_append(GTK_BOX(box), move_controls);
 
     GtkWidget *scroller = gtk_scrolled_window_new();
     gtk_widget_set_vexpand(scroller, TRUE);
