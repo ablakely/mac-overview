@@ -3,8 +3,8 @@
 #include <string.h>
 
 static const gchar fixture[] =
-    "[{\"id\":140737488355328,\"num\":1,\"name\":\"1:web\",\"visible\":true,\"focused\":true,\"output\":\"eDP-1\"},"
-    "{\"id\":140737488355329,\"num\":-1,\"name\":\"chat\",\"visible\":true,\"focused\":false,\"output\":\"DP-1\"},"
+    "[{\"id\":140737488355328,\"num\":1,\"name\":\"1:web\",\"visible\":true,\"focused\":true,\"urgent\":false,\"rect\":{\"x\":0,\"y\":0,\"width\":1440,\"height\":900},\"output\":\"eDP-1\"},"
+    "{\"id\":140737488355329,\"num\":-1,\"name\":\"chat\",\"visible\":true,\"focused\":false,\"urgent\":true,\"rect\":{\"x\":1440,\"y\":0,\"width\":1920,\"height\":1080},\"output\":\"DP-1\"},"
     "{\"id\":140737488355330,\"num\":2,\"name\":\"2\",\"visible\":false,\"focused\":false,\"output\":\"eDP-1\"}]";
 
 static void test_multiple_outputs(void)
@@ -18,9 +18,12 @@ static void test_multiple_outputs(void)
     g_assert_cmpstr(first->name, ==, "1:web");
     g_assert_cmpstr(first->output, ==, "eDP-1");
     g_assert_true(first->visible); g_assert_true(first->focused);
+    g_assert_false(first->urgent); g_assert_true(first->rect.valid);
+    g_assert_cmpint(first->rect.width, ==, 1440);
     struct i3_workspace *named = g_ptr_array_index(items, 1);
     g_assert_cmpint(named->number, ==, -1);
     g_assert_cmpstr(named->output, ==, "DP-1");
+    g_assert_true(named->urgent); g_assert_cmpint(named->rect.x, ==, 1440);
     g_assert_false(((struct i3_workspace *)g_ptr_array_index(items, 2))->visible);
     g_ptr_array_unref(items);
 }
@@ -39,6 +42,7 @@ static void test_invalid_responses(void)
     assert_invalid("[null]");
     assert_invalid("[{\"id\":1}]");
     assert_invalid("[{\"id\":1,\"num\":1,\"name\":\"1\",\"visible\":1,\"focused\":false,\"output\":\"eDP-1\"}]");
+    assert_invalid("[{\"id\":1,\"num\":1,\"name\":\"1\",\"visible\":false,\"focused\":false,\"urgent\":\"yes\",\"output\":\"eDP-1\"}]");
 }
 
 static void test_size_bound(void)
