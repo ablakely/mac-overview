@@ -175,6 +175,66 @@ static void test_stream_rejects_bad_frame_and_overflow(void)
     i3_ipc_stream_clear(&stream);
 }
 
+struct async_test_context {
+    GMainLoop *loop;
+    struct i3_ipc_message *message;
+    GError *error;
+    gboolean write_ok;
+};
+
+static void async_read_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    struct async_test_context *context = user_data;
+    context->message = i3_ipc_read_message_finish(G_INPUT_STREAM(source), result,
+                                                  &context->error);
+    g_main_loop_quit(context->loop);
+}
+
+static void async_write_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    struct async_test_context *context = user_data;
+    context->write_ok = i3_ipc_write_request_finish(G_OUTPUT_STREAM(source), result,
+                                                    &context->error);
+    g_main_loop_quit(context->loop);
+}
+
+static void test_async_io(void)
+{
+    struct async_test_context context = {0};
+    context.loop = g_main_loop_new(NULL, FALSE);
+    GBytes *encoded = i3_ipc_encode_request(1, (const uint8_t *)"[]", 2);
+    GInputStream *input = g_memory_input_stream_new_from_bytes(encoded);
+    i3_ipc_read_message_async(input, G_PRIORITY_DEFAULT, NULL, async_read_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_no_error(context.error); g_assert_nonnull(context.message);
+    g_assert_cmpuint(context.message->message_type, ==, 1);
+    gsize payload_length = 0;
+    const gchar *payload = g_bytes_get_data(context.message->payload, &payload_length);
+    g_assert_cmpuint(payload_length, ==, 2); g_assert_cmpmem(payload, payload_length, "[]", 2);
+    i3_ipc_message_free(context.message); context.message = NULL;
+    g_object_unref(input); g_bytes_unref(encoded);
+
+    GOutputStream *output = g_memory_output_stream_new_resizable();
+    i3_ipc_write_request_async(output, 4, (const uint8_t *)"tree", 4,
+                               G_PRIORITY_DEFAULT, NULL, async_write_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_true(context.write_ok); g_assert_no_error(context.error);
+    gsize written = g_memory_output_stream_get_data_size(G_MEMORY_OUTPUT_STREAM(output));
+    struct i3_ipc_frame frame;
+    g_assert_cmpint(i3_ipc_decode_frame(g_memory_output_stream_get_data(
+        G_MEMORY_OUTPUT_STREAM(output)), written, &frame), ==, 1);
+    g_assert_cmpuint(frame.message_type, ==, 4);
+    g_assert_cmpmem(frame.payload, frame.payload_length, "tree", 4);
+    g_object_unref(output);
+
+    guint8 short_header[] = {'i','3','-','i','p','c'};
+    input = g_memory_input_stream_new_from_data(short_header, sizeof(short_header), NULL);
+    i3_ipc_read_message_async(input, G_PRIORITY_DEFAULT, NULL, async_read_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_null(context.message); g_assert_error(context.error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT);
+    g_clear_error(&context.error); g_object_unref(input); g_main_loop_unref(context.loop);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -190,5 +250,6 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-ipc/encode-bounds", test_encode_bounds);
     g_test_add_func("/i3-ipc/stream-split-coalesced", test_stream_split_and_coalesced);
     g_test_add_func("/i3-ipc/stream-errors", test_stream_rejects_bad_frame_and_overflow);
+    g_test_add_func("/i3-ipc/async-io", test_async_io);
     return g_test_run();
 }
