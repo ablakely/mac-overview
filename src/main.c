@@ -431,6 +431,34 @@ static void queue_miniature_draws(GtkWidget *widget)
         queue_miniature_draws(child);
 }
 
+static gboolean find_window_workspace_name(
+    const struct i3_tree_node *node, guint32 window_id,
+    const gchar *workspace_name, guint depth, const gchar **result);
+
+static void queue_named_miniature_draws(GtkWidget *widget,
+                                       const gchar *workspace_name)
+{
+    if (!widget || !workspace_name) return;
+    if (GTK_IS_DRAWING_AREA(widget)) {
+        struct workspace_view *view = g_object_get_data(G_OBJECT(widget),
+            "macoverview-workspace-view");
+        if (view && g_strcmp0(view->name, workspace_name) == 0)
+            gtk_widget_queue_draw(widget);
+    }
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child))
+        queue_named_miniature_draws(child, workspace_name);
+}
+
+static void queue_window_miniature_draw(struct app_state *state,
+                                        guint32 window_id)
+{
+    const gchar *workspace_name = NULL;
+    if (state && find_window_workspace_name(state->tree, window_id, NULL, 0U,
+                                            &workspace_name))
+        queue_named_miniature_draws(state->workspace_list, workspace_name);
+}
+
 static void collect_window_ids(const struct i3_tree_node *node,
                                GHashTable *present, guint depth)
 {
@@ -500,7 +528,7 @@ static void reconcile_preview_visibility(struct app_state *state)
         (void)preview_cache_set_visibility(state->preview_cache,
             window_id, *(guint64 *)value, visible);
         if (entry->state != old_state)
-            queue_miniature_draws(state->workspace_list);
+            queue_window_miniature_draw(state, window_id);
     }
 }
 
@@ -751,7 +779,7 @@ static gboolean preview_damage_ready(gint fd, GIOCondition condition,
                     gpointer key = GUINT_TO_POINTER(watch->window_id);
                     forget_preview_image(state, key);
                     g_hash_table_remove(state->preview_images, key);
-                    queue_miniature_draws(state->workspace_list);
+                    queue_window_miniature_draw(state, watch->window_id);
                     watch->dirty = TRUE;
                     if (!g_hash_table_contains(state->preview_inflight, key))
                         request_preview(state, watch->window_id, TRUE);
@@ -832,6 +860,7 @@ static void request_preview(struct app_state *state, guint32 window_id,
 {
     guint64 *generation = preview_generation(state, window_id);
     if (!state || state->closed || !generation || !*generation ||
+        !preview_window_visible(state, window_id) ||
         state->outstanding_previews >= 4U ||
         g_hash_table_contains(state->preview_inflight,
                               GUINT_TO_POINTER(window_id))) return;
@@ -850,6 +879,8 @@ static void request_preview(struct app_state *state, guint32 window_id,
     struct preview_damage_watch *watch = damage_watch_for_window(state,
                                                                   window_id);
     if (watch) watch->dirty = FALSE;
+    g_debug("preview capture requested for visible X11 window %u generation %" G_GUINT64_FORMAT,
+            window_id, *generation);
     preview_provider_capture_visible_async(NULL, window_id, *generation,
         state->preview_cancellable, preview_capture_done, context);
 }
@@ -935,7 +966,7 @@ static void preview_surface_done(GObject *source, GAsyncResult *result,
             image->surface = surface;
             remember_preview_image(state,
                 GUINT_TO_POINTER(context->window_id), image);
-            queue_miniature_draws(state->workspace_list);
+            queue_window_miniature_draw(state, context->window_id);
             surface = NULL;
         }
     }
@@ -1363,6 +1394,8 @@ static void snapshot_received(const struct i3_tree_node *tree,
             if (view->name) {
                 gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(layout),
                     draw_workspace, view, workspace_view_free);
+                g_object_set_data(G_OBJECT(layout),
+                    "macoverview-workspace-view", view);
                 GtkDragSource *source = gtk_drag_source_new();
                 gtk_drag_source_set_actions(source, GDK_ACTION_MOVE);
                 g_signal_connect(source, "prepare", G_CALLBACK(drag_prepare), view);

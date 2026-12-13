@@ -146,11 +146,11 @@ while [ "$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || tru
     sleep 0.05
 done
 stable=0
-previous=$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)
+previous=$(grep -c 'preview capture requested for visible X11 window' "$tmp/app.log" || true)
 tries=0
 while [ "$stable" -lt 4 ]; do
     sleep 0.1
-    current=$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)
+    current=$(grep -c 'preview capture requested for visible X11 window' "$tmp/app.log" || true)
     if [ "$current" -eq "$previous" ]; then
         stable=$((stable + 1))
     else
@@ -212,20 +212,21 @@ while [ "$stable" -lt 4 ]; do
         exit 1
     }
 done
-captures=$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)
+stored_captures=$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)
+captures=$(grep -c 'preview capture requested for visible X11 window' "$tmp/app.log" || true)
 DISPLAY=$display "$probe" repaint "$window_id"
 sleep 0.2
-hidden_captures=$(grep -c 'preview capture stored for X11 window' \
+hidden_captures=$(grep -c 'preview capture requested for visible X11 window' \
     "$tmp/app.log" || true)
 [ "$hidden_captures" -eq "$captures" ] || {
-    echo "MacOverview captured pixels while the source workspace was hidden" >&2
+    echo "MacOverview requested a capture while the source workspace was hidden" >&2
     cat "$tmp/app.log" >&2
     exit 1
 }
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
     i3-msg 'workspace "preview-source"' >/dev/null
 tries=0
-while [ "$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)" -le "$captures" ]; do
+while [ "$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)" -le "$stored_captures" ]; do
     kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
     tries=$((tries + 1))
     [ "$tries" -lt 100 ] || {
