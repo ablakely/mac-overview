@@ -155,3 +155,10 @@ The animation benchmark reverses an in-progress close and checks that a fresh en
 - Added a 2880x1800 async conversion test that verifies result dimensions and completion on the originating GLib context.
 - Normal, ASan/UBSan (`detect_leaks=0`), and GCC `-Wall -Wextra -Werror -fanalyzer` Meson suites pass 10/10. The private 1440x1800 Xvfb+i3+Picom GTK fixture and the 2880x1800 Composite/XDamage capture fixture pass in all three variants, exercising visible/live refresh, hidden cached drawing, and visible return. These are synthetic-window tests only.
 - This keeps resampling CPU work off the input/animation loop; it does not add GPU acceleration or establish 60 Hz rendering. Cairo Xvfb still misses the 16.67 ms target, and real Iris Pro, panel, Touchégg, and compositor presentation remain unqualified.
+
+## GTK renderer comparison harness (2026-12-13)
+
+- `tests/run-animation-benchmark-xvfb.sh` accepts `MACOVERVIEW_BENCH_RENDERER=cairo|gl|vulkan` and prints the selected GTK renderer, enabling comparable synthetic runs without changing application defaults.
+- Forced `gl` on synthetic 2880x1800 Xvfb with Picom produced a 50 ms median and 67 ms p95 frame interval, with 550 µs Escape-handler-to-after-paint. Startup-to-entry was 587 ms; measured two-second idle CPU rounded to 0.00% at 0.50 percentage-point sampling resolution. With Picom disabled, the median/p95 remained 50/67 ms, with one 717 ms maximum and 17.99% process CPU during its nominal idle sample, indicating the synthetic GL path is not a consistent accelerated-performance stand-in.
+- Xvfb's GLX probe identifies llvmpipe with hardware acceleration disabled. These results do not qualify GL on Iris Pro; the GL renderer remains an optional measured runtime path and no renderer is selected forcibly by MacOverview.
+- Next: inspect native GTK/GSK renderer selection and resource behavior on a future isolated hardware qualification run; continue using software fixtures for correctness and keep physical input/presentation claims open.

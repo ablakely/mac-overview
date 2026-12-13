@@ -10,10 +10,15 @@ if [ "${MACOVERVIEW_BENCH_INNER:-0}" != 1 ]; then
 fi
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "usage: $0 /path/to/mac-overview [--picom]" >&2
+    echo "usage: MACOVERVIEW_BENCH_RENDERER=cairo|gl|vulkan $0 /path/to/mac-overview [--picom]" >&2
     exit 2
 fi
 app=$1
+renderer=${MACOVERVIEW_BENCH_RENDERER:-cairo}
+case "$renderer" in
+    cairo|gl|vulkan) ;;
+    *) echo "unsupported GTK renderer: $renderer" >&2; exit 2 ;;
+esac
 picom_enabled=0
 if [ "$#" -eq 2 ]; then
     [ "$2" = --picom ] || { echo "unknown option: $2" >&2; exit 2; }
@@ -91,7 +96,7 @@ DISPLAY=$display xsettingsd -c "$tmp/xsettingsd.conf" \
 xsettingsd_pid=$!
 sleep 0.1
 launch_ns=$(python3 -c 'import time; print(time.monotonic_ns())')
-DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GSK_RENDERER=cairo \
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GSK_RENDERER="$renderer" \
     GTK_A11Y=none GTK_USE_PORTAL=0 GIO_USE_VFS=local \
     MACOVERVIEW_FRAME_METRICS=1 env -u I3SOCK "$app" >"$tmp/app.log" 2>&1 &
 app_pid=$!
@@ -194,7 +199,7 @@ if [ -z "$input_paint_us" ] || [ "$input_paint_us" -eq 0 ]; then
     cat "$tmp/app.log" >&2
     exit 1
 fi
-printf 'renderer=Cairo display=%sx%s picom=%s\n' 2880 1800 \
+printf 'renderer=%s display=%sx%s picom=%s\n' "$renderer" 2880 1800 \
     "$([ "$picom_enabled" -eq 1 ] && echo enabled || echo disabled)"
 grep 'animation-frame-metrics' "$tmp/app.log"
 kill "$app_pid" 2>/dev/null || true
@@ -208,7 +213,7 @@ DISPLAY=$display xsettingsd -c "$tmp/xsettingsd.conf" \
     >"$tmp/xsettingsd-reduced.log" 2>&1 &
 xsettingsd_pid=$!
 sleep 0.1
-DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GSK_RENDERER=cairo \
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GSK_RENDERER="$renderer" \
     GTK_A11Y=none GTK_USE_PORTAL=0 GIO_USE_VFS=local \
     MACOVERVIEW_FRAME_METRICS=1 env -u I3SOCK "$app" >"$tmp/reduced.log" 2>&1 &
 app_pid=$!
