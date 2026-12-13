@@ -19,7 +19,7 @@ if [ "$#" -eq 2 ]; then
     [ "$2" = --picom ] || { echo "unknown option: $2" >&2; exit 2; }
     picom_enabled=1
 fi
-for tool in Xvfb i3 i3-msg xsettingsd; do
+for tool in Xvfb i3 i3-msg xsettingsd xdotool; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "missing benchmark tool: $tool" >&2
         exit 77
@@ -173,7 +173,9 @@ if grep -q 'animation-frame-metrics transition=exit' "$tmp/app.log"; then
     cat "$tmp/app.log" >&2
     exit 1
 fi
-DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK "$app" --toggle
+overview_window=$(DISPLAY=$display xdotool search --onlyvisible --name '^MacOverview$' | head -n 1)
+[ -n "$overview_window" ] || { echo "MacOverview X11 window was not found" >&2; exit 1; }
+DISPLAY=$display xdotool windowactivate --sync "$overview_window" key Escape
 tries=0
 while ! grep -q 'animation-frame-metrics transition=exit' "$tmp/app.log"; do
     kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
@@ -185,6 +187,13 @@ while ! grep -q 'animation-frame-metrics transition=exit' "$tmp/app.log"; do
     }
     sleep 0.05
 done
+exit_metrics=$(grep 'animation-frame-metrics transition=exit' "$tmp/app.log" | tail -n 1)
+input_paint_us=$(printf '%s\n' "$exit_metrics" | sed -n 's/.*input-to-after-paint-us=\([0-9][0-9]*\).*/\1/p')
+if [ -z "$input_paint_us" ] || [ "$input_paint_us" -eq 0 ]; then
+    echo "Escape input did not reach an after-paint callback" >&2
+    cat "$tmp/app.log" >&2
+    exit 1
+fi
 printf 'renderer=Cairo display=%sx%s picom=%s\n' 2880 1800 \
     "$([ "$picom_enabled" -eq 1 ] && echo enabled || echo disabled)"
 grep 'animation-frame-metrics' "$tmp/app.log"

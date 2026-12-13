@@ -29,6 +29,12 @@ struct app_state {
     gint64 animation_start_us;
     gint64 animation_last_frame_us;
     guint32 animation_first_frame_delay_us;
+    gint64 input_event_received_us;
+    guint32 input_to_after_paint_us;
+    gboolean input_to_after_paint_pending;
+    gboolean input_to_after_paint_valid;
+    gulong input_after_paint_handler;
+    GdkFrameClock *input_frame_clock;
     double animation_from;
     double animation_to;
     gboolean frame_metrics_enabled;
@@ -128,11 +134,30 @@ static void report_animation_metrics(const struct app_state *state)
         p95 = sorted[(guint)((count - 1U) * 0.95)];
         maximum = sorted[count - 1U];
     }
-    g_message("animation-frame-metrics transition=%s frames=%u samples=%u first-frame-delay-us=%u p50-us=%u p95-us=%u max-us=%u over-16.67ms=%u reduced-motion=%d",
+    g_message("animation-frame-metrics transition=%s frames=%u samples=%u first-frame-delay-us=%u input-to-after-paint-us=%u p50-us=%u p95-us=%u max-us=%u over-16.67ms=%u reduced-motion=%d",
         state->animation_closing ? "exit" : "entry",
         state->frame_update_count, count, state->animation_first_frame_delay_us,
+        state->input_to_after_paint_valid ? state->input_to_after_paint_us : 0U,
         p50, p95, maximum,
         state->missed_60hz_deadlines, !state->animation_enabled);
+}
+
+static void animation_after_paint(GdkFrameClock *frame_clock,
+                                  gpointer user_data)
+{
+    struct app_state *state = user_data;
+    if (!state->input_to_after_paint_pending) return;
+    gint64 elapsed = g_get_monotonic_time() - state->input_event_received_us;
+    state->input_to_after_paint_us = elapsed > 0
+        ? elapsed > G_MAXUINT32 ? G_MAXUINT32 : (guint32)elapsed : 0U;
+    state->input_to_after_paint_valid = TRUE;
+    state->input_to_after_paint_pending = FALSE;
+    if (state->input_after_paint_handler) {
+        gulong handler = state->input_after_paint_handler;
+        state->input_after_paint_handler = 0U;
+        g_signal_handler_disconnect(frame_clock, handler);
+    }
+    g_clear_object(&state->input_frame_clock);
 }
 
 static gboolean overview_animation_tick(GtkWidget *widget,
@@ -150,6 +175,12 @@ static gboolean overview_animation_tick(GtkWidget *widget,
         if (delta > 16667) state->missed_60hz_deadlines++;
     }
     state->animation_last_frame_us = now;
+    if (state->input_to_after_paint_pending &&
+        !state->input_after_paint_handler) {
+        state->input_frame_clock = g_object_ref(frame_clock);
+        state->input_after_paint_handler = g_signal_connect(frame_clock,
+            "after-paint", G_CALLBACK(animation_after_paint), state);
+    }
     if (state->animation_start_us == 0) {
         gint64 delay = now - state->animation_requested_us;
         state->animation_first_frame_delay_us = delay > 0
@@ -201,7 +232,15 @@ static gboolean window_key_pressed(GtkEventControllerKey *controller,
     (void)modifiers;
     struct app_state *state = user_data;
     if (keyval != GDK_KEY_Escape) return FALSE;
-    if (state && !state->closed) gtk_window_close(state->window);
+    if (state && !state->closed) {
+        if (state->animation_enabled && state->frame_metrics_enabled) {
+            state->input_event_received_us = g_get_monotonic_time();
+            state->input_to_after_paint_us = 0U;
+            state->input_to_after_paint_pending = TRUE;
+            state->input_to_after_paint_valid = FALSE;
+        }
+        gtk_window_close(state->window);
+    }
     return TRUE;
 }
 
@@ -1193,6 +1232,10 @@ static void app_state_free(gpointer data)
 {
     struct app_state *state = data;
     if (!state) return;
+    if (state->input_after_paint_handler && state->input_frame_clock)
+        g_signal_handler_disconnect(state->input_frame_clock,
+                                    state->input_after_paint_handler);
+    g_clear_object(&state->input_frame_clock);
     i3_tree_node_free(state->tree);
 #ifdef HAVE_PREVIEW_PROVIDER
     if (state->damage_source) {
