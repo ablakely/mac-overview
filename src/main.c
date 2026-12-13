@@ -8,6 +8,7 @@ struct app_state {
     GtkWidget *status;
     GtkWidget *workspace_list;
     GtkWidget *move_target;
+    GtkWidget *workspace_name;
     struct i3_workspace_session *session;
     struct i3_tree_node *tree;
     gboolean closed;
@@ -29,6 +30,8 @@ struct focus_context {
 };
 
 static void move_done(gboolean success, const GError *error, gpointer user_data);
+static void workspace_action_done(gboolean success, const GError *error,
+                                  gpointer user_data);
 
 static void set_status(struct app_state *state, const gchar *message)
 {
@@ -486,6 +489,61 @@ static void move_focused_clicked(GtkButton *button, gpointer user_data)
     g_object_unref(item);
 }
 
+static void workspace_action_done(gboolean success, const GError *error,
+                                  gpointer user_data)
+{
+    struct move_context *context = user_data;
+    struct app_state *state = g_object_get_data(G_OBJECT(context->window),
+                                                "macoverview-state");
+    if (state && !state->closed) {
+        if (success) {
+            gchar *message = g_strdup_printf("Workspace updated: %s",
+                                              context->target_name);
+            set_status(state, message ? message : "Workspace updated");
+            g_free(message);
+        } else {
+            set_status(state, error ? error->message :
+                       "i3 rejected the workspace operation");
+        }
+    }
+    g_free(context->target_name);
+    g_object_unref(context->window);
+    g_free(context);
+}
+
+static void workspace_action_clicked(GtkButton *button, gpointer user_data)
+{
+    struct app_state *state = user_data;
+    if (!state->session) {
+        set_status(state, "i3 is not connected.");
+        return;
+    }
+    const gchar *name = gtk_editable_get_text(GTK_EDITABLE(state->workspace_name));
+    if (!name || !name[0]) {
+        set_status(state, "Enter a workspace name first.");
+        return;
+    }
+    struct move_context *context = g_try_malloc0(sizeof(*context));
+    if (!context) {
+        set_status(state, "Not enough memory to request the workspace change.");
+        return;
+    }
+    context->window = g_object_ref(state->window);
+    context->target_name = try_strdup(name);
+    if (!context->target_name) {
+        g_object_unref(context->window);
+        g_free(context);
+        set_status(state, "Not enough memory to copy the workspace name.");
+        return;
+    }
+    if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "rename-current")))
+        i3_workspace_session_rename_current_async(state->session,
+            context->target_name, workspace_action_done, context);
+    else
+        i3_workspace_session_create_async(state->session, context->target_name,
+            workspace_action_done, context);
+}
+
 static void workspace_focus_done(gboolean success, const GError *error,
                                  gpointer user_data)
 {
@@ -638,6 +696,24 @@ static void activate(GtkApplication *application, gpointer user_data)
     g_signal_connect(move_button, "clicked", G_CALLBACK(move_focused_clicked), state);
     gtk_box_append(GTK_BOX(move_controls), move_button);
     gtk_box_append(GTK_BOX(box), move_controls);
+
+    GtkWidget *workspace_controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    state->workspace_name = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(state->workspace_name),
+                                   "Workspace name");
+    gtk_widget_set_hexpand(state->workspace_name, TRUE);
+    gtk_box_append(GTK_BOX(workspace_controls), state->workspace_name);
+    GtkWidget *create_button = gtk_button_new_with_label("Create");
+    g_signal_connect(create_button, "clicked",
+                     G_CALLBACK(workspace_action_clicked), state);
+    gtk_box_append(GTK_BOX(workspace_controls), create_button);
+    GtkWidget *rename_button = gtk_button_new_with_label("Rename current");
+    g_object_set_data(G_OBJECT(rename_button), "rename-current",
+                      GINT_TO_POINTER(TRUE));
+    g_signal_connect(rename_button, "clicked",
+                     G_CALLBACK(workspace_action_clicked), state);
+    gtk_box_append(GTK_BOX(workspace_controls), rename_button);
+    gtk_box_append(GTK_BOX(box), workspace_controls);
 
     GtkWidget *scroller = gtk_scrolled_window_new();
     gtk_widget_set_vexpand(scroller, TRUE);
