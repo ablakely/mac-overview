@@ -149,8 +149,10 @@ cpu0, rss0 = sample()
 time.sleep(2.0)
 cpu1, rss1 = sample()
 elapsed = time.monotonic() - start
-cpu_percent = (cpu1 - cpu0) * 100.0 / os.sysconf("SC_CLK_TCK") / elapsed
-print(f"idle-process-metrics seconds={elapsed:.2f} cpu-percent={cpu_percent:.2f} rss-kib-start={rss0} rss-kib-end={rss1}")
+ticks_per_second = os.sysconf("SC_CLK_TCK")
+cpu_percent = (cpu1 - cpu0) * 100.0 / ticks_per_second / elapsed
+resolution = 100.0 / ticks_per_second / elapsed
+print(f"idle-process-metrics seconds={elapsed:.2f} cpu-percent={cpu_percent:.2f} cpu-resolution-percent={resolution:.2f} rss-kib-start={rss0} rss-kib-end={rss1}")
 PY
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK "$app" --toggle
 sleep 0.05
