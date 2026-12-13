@@ -62,5 +62,8 @@ void i3_ipc_write_request_async(GOutputStream *output, uint32_t message_type,
                                 GAsyncReadyCallback callback, gpointer user_data);
 gboolean i3_ipc_write_request_finish(GOutputStream *output,
                                     GAsyncResult *result, GError **error);
+void i3_ipc_connect_unix_async(const gchar *path, GCancellable *cancellable,
+                               GAsyncReadyCallback callback, gpointer user_data);
+GSocketConnection *i3_ipc_connect_unix_finish(GAsyncResult *result, GError **error);
 
 #endif
