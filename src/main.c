@@ -9,6 +9,11 @@ struct app_state {
     gboolean closed;
 };
 
+struct focus_context {
+    struct app_state *state;
+    gchar *workspace_name;
+};
+
 static void set_status(struct app_state *state, const gchar *message)
 {
     gtk_label_set_text(GTK_LABEL(state->status), message);
@@ -41,6 +46,13 @@ static void snapshot_received(const struct i3_tree_node *tree,
         gtk_widget_set_margin_top(label, 8);
         gtk_widget_set_margin_bottom(label, 8);
         gtk_list_box_append(GTK_LIST_BOX(state->workspace_list), label);
+        GtkWidget *row = gtk_widget_get_parent(label);
+        if (workspace->name && row)
+            g_object_set_data_full(G_OBJECT(row), "workspace-name",
+                                   g_strdup(workspace->name), g_free);
+        if (workspace->focused && row)
+            gtk_list_box_select_row(GTK_LIST_BOX(state->workspace_list),
+                                    GTK_LIST_BOX_ROW(row));
         g_free(text);
     }
     if (workspaces->len == 0) {
@@ -69,6 +81,51 @@ static void session_error(const GError *error, gpointer user_data)
     struct app_state *state = user_data;
     if (!state->closed)
         set_status(state, error ? error->message : "i3 session error");
+}
+
+static void workspace_focus_done(gboolean success, const GError *error,
+                                 gpointer user_data)
+{
+    struct focus_context *context = user_data;
+    if (!context->state->closed) {
+        if (success) {
+            gchar *message = g_strdup_printf("Switched to %s",
+                                              context->workspace_name);
+            set_status(context->state, message ? message : "Workspace switched");
+            g_free(message);
+        } else {
+            set_status(context->state, error ? error->message :
+                       "i3 rejected the workspace change");
+        }
+    }
+    g_free(context->workspace_name);
+    g_free(context);
+}
+
+static void workspace_row_activated(GtkListBox *list, GtkListBoxRow *row,
+                                    gpointer user_data)
+{
+    (void)list;
+    struct app_state *state = user_data;
+    const gchar *name = g_object_get_data(G_OBJECT(row), "workspace-name");
+    if (!name || !state->session) return;
+    struct focus_context *context = g_try_malloc0(sizeof(*context));
+    if (!context) {
+        set_status(state, "Not enough memory to request workspace focus.");
+        return;
+    }
+    context->state = state;
+    context->workspace_name = g_strdup(name);
+    if (!context->workspace_name) {
+        g_free(context);
+        set_status(state, "Not enough memory to copy workspace name.");
+        return;
+    }
+    gchar *message = g_strdup_printf("Switching to %s…", name);
+    set_status(state, message ? message : "Switching workspace…");
+    g_free(message);
+    i3_workspace_session_focus_async(state->session, context->workspace_name,
+                                     workspace_focus_done, context);
 }
 
 static void socket_path_ready(GObject *source, GAsyncResult *result,
@@ -159,8 +216,10 @@ static void activate(GtkApplication *application, gpointer user_data)
     gtk_widget_set_vexpand(scroller, TRUE);
     gtk_box_append(GTK_BOX(box), scroller);
     state->workspace_list = gtk_list_box_new();
-    gtk_list_box_set_selection_mode(GTK_LIST_BOX(state->workspace_list), GTK_SELECTION_NONE);
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(state->workspace_list), GTK_SELECTION_SINGLE);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), state->workspace_list);
+    g_signal_connect(state->workspace_list, "row-activated",
+                     G_CALLBACK(workspace_row_activated), state);
     g_signal_connect(window, "close-request", G_CALLBACK(close_requested), state);
 
     gtk_window_present(GTK_WINDOW(window));
