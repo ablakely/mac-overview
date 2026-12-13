@@ -1,0 +1,115 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    echo "usage: $0 /path/to/mac-overview" >&2
+    exit 2
+fi
+
+app=$1
+for tool in Xvfb i3 i3-msg python3 timeout; do
+    command -v "$tool" >/dev/null 2>&1 || {
+        echo "missing optional integration-test tool: $tool" >&2
+        exit 77
+    }
+done
+test -x "$app" || {
+    echo "MacOverview executable is not executable: $app" >&2
+    exit 2
+}
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/mac-overview-i3-smoke.XXXXXX")
+xvfb_pid=
+i3_pid=
+app_pid=
+cleanup() {
+    [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
+    [ -z "$i3_pid" ] || kill "$i3_pid" 2>/dev/null || true
+    [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
+    [ -z "$app_pid" ] || wait "$app_pid" 2>/dev/null || true
+    [ -z "$i3_pid" ] || wait "$i3_pid" 2>/dev/null || true
+    [ -z "$xvfb_pid" ] || wait "$xvfb_pid" 2>/dev/null || true
+    rm -rf "$tmp"
+}
+trap cleanup EXIT HUP INT TERM
+
+mkdir -m 700 "$tmp/runtime"
+printf 'font pango:monospace 8\n' > "$tmp/i3.conf"
+Xvfb -displayfd 3 -screen 0 1440x900x24 -nolisten tcp -ac \
+    3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 &
+xvfb_pid=$!
+tries=0
+while [ ! -s "$tmp/display" ]; do
+    kill -0 "$xvfb_pid" 2>/dev/null || {
+        cat "$tmp/xvfb.log" >&2
+        exit 1
+    }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || {
+        echo "Xvfb did not publish a display number" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+display=":$(cat "$tmp/display")"
+
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3 --shmlog-size=0 --config "$tmp/i3.conf" >"$tmp/i3.log" 2>&1 &
+i3_pid=$!
+tries=0
+while ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_workspaces >/dev/null 2>&1; do
+    kill -0 "$i3_pid" 2>/dev/null || {
+        cat "$tmp/i3.log" >&2
+        exit 1
+    }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || {
+        echo "i3 IPC did not become ready" >&2
+        cat "$tmp/i3.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+
+env -u I3SOCK -u DBUS_SESSION_BUS_ADDRESS -u DBUS_STARTER_ADDRESS \
+    -u DBUS_STARTER_BUS_TYPE DISPLAY="$display" \
+    XDG_RUNTIME_DIR="$tmp/runtime" GTK_A11Y=none GSK_RENDERER=cairo \
+    timeout --signal=TERM --kill-after=2s 20s "$app" \
+    >"$tmp/app.log" 2>&1 &
+app_pid=$!
+tries=0
+while :; do
+    if DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+        i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+found = False
+while todo:
+    node = todo.pop()
+    props = node.get("window_properties") or {}
+    if props.get("title") == "MacOverview":
+        found = True
+        break
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(0 if found else 1)
+'; then
+        break
+    fi
+    kill -0 "$app_pid" 2>/dev/null || {
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || {
+        echo "MacOverview window did not appear in the isolated i3 tree" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.1
+done
+
+echo "controlled Xvfb+i3 application startup passed"
+if [ -s "$tmp/app.log" ]; then cat "$tmp/app.log"; fi
