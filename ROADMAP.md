@@ -8,11 +8,11 @@ The first visible milestone is an overview of i3 workspaces and their tiling str
 
 ## Current state
 
-The repository has a GTK 4 shell, bounded i3 IPC request/event handling, separate event and request streams, reconnect/resynchronization, and bounded GET_TREE/GET_WORKSPACES parsers. The GTK interface lists workspaces, searches workspace names and window titles, renders layout-only miniatures, exposes keyboard-accessible Focus actions for up to 12 windows per workspace, switches workspaces, moves an explicitly selected window by destination selector or drag/drop, and creates or renames workspaces through validated i3 commands. Move actions exclude MacOverview itself. Successful workspace selection, window focus, and workspace creation close the overview after the i3 reply; failures leave it open. Escape also closes the overview; the optional Xvfb+i3 smoke checks this when xdotool is available.
+The repository has a GTK 4 shell, bounded i3 IPC request/event handling, separate event and request streams, reconnect/resynchronization, and bounded GET_TREE/GET_WORKSPACES parsers. The GTK interface lists workspaces, searches workspace names and window titles, renders layout-only miniatures, exposes keyboard-accessible Focus actions for up to 12 windows per workspace, switches workspaces, moves an explicitly selected window by destination selector or drag/drop, and creates or renames workspaces through validated i3 commands. Move actions exclude MacOverview itself. Successful workspace selection, window focus, and workspace creation close the overview after the i3 reply; failures leave it open. Escape dismisses the overview, verified by the optional isolated Xvfb+i3 smoke when xdotool is available.
 
-The geometry model normalizes and clips i3 rectangles, preserves floating leaves, falls back to equal slots when geometry is missing, and caps rendered cells. The hit-test helper chooses overlapping floating leaves and rejects invalid coordinates. The memory-only preview cache marks snapshots live/cached/placeholder, rejects hidden-window captures, caps each snapshot at 16 MiB and the total cache at 64 MiB/256 entries, and invalidates stale pixels on resize or window-ID generation change. A read-only optional X11 probe detects Composite/Damage extension support and the per-screen compositor-selection owner. No XComposite capture path is connected, and no window pixels are captured.
+The geometry model normalizes and clips i3 rectangles, preserves floating leaves, falls back to equal slots when geometry is missing, and caps rendered cells. The hit-test helper chooses overlapping floating leaves and rejects invalid coordinates. The memory-only preview cache marks snapshots live/cached/placeholder, rejects hidden-window captures, caps each snapshot at 16 MiB and the total cache at 64 MiB/256 entries, and invalidates stale pixels on resize or window-ID generation change. A read-only optional X11 probe detects Composite/Damage extension support and the per-screen compositor-selection owner. A checked XCB helper rejects non-viewable windows, tries the client and immediate i3 frame without requesting redirection, and returns the client crop offset. Private Xvfb+i3+Picom tests confirmed that the client XID can return BadMatch while its viewable frame pixmap is nameable, that the pixmap can be queried on another X connection, and that hidden windows are rejected. The helper uses checked synchronous XCB requests and must be called asynchronously or off the GTK render path when connected to the UI. GTK rendering does not call the helper and no pixels are uploaded or cached from X yet.
 
-Forty-eight synthetic cases across eight Meson test executables pass in normal builds, ASan/UBSan builds, and GCC -Wall -Wextra -Werror -fanalyzer builds. Private Unix-socket fixtures cover reconnect, invalidation, command escaping/rejection, and node focus; search/cache/X11 tests use synthetic inputs. The GUI compiles and survives a three-second GTK4 Broadway smoke run with a stub i3 socket; Broadway emitted a duplicate frame-timing warning. An optional isolated Xvfb+i3 smoke script now starts a disposable WM and verifies that MacOverview registers in its i3 tree. This host run used Cairo and emitted a Mesa DRI3-unavailable warning because Xvfb is unaccelerated. Controlled Xvfb+i3 input checks exercised workspace creation, current-workspace rename, pointer selection, and per-window Focus against a synthetic Xlib client. Controlled Xvfb+i3 input also successfully dragged the synthetic Probe Window miniature to another workspace. Touchpad dragging, live Picom previews, gestures, and animation remain unqualified.
+Forty-nine synthetic cases across eight Meson test executables pass in normal builds, ASan/UBSan builds, and GCC -Wall -Wextra -Werror -fanalyzer builds. Private Unix-socket fixtures cover reconnect, invalidation, command escaping/rejection, and node focus; search/cache/X11 tests use synthetic inputs. The GUI compiles and survives a three-second GTK4 Broadway smoke run with a stub i3 socket; Broadway emitted a duplicate frame-timing warning. An optional isolated Xvfb+i3 smoke script now starts a disposable WM and verifies that MacOverview registers in its i3 tree. This host run used Cairo and emitted a Mesa DRI3-unavailable warning because Xvfb is unaccelerated. Controlled Xvfb+i3 input checks exercised workspace creation, current-workspace rename, pointer selection, and per-window Focus against a synthetic Xlib client. Controlled Xvfb+i3 input also successfully dragged the synthetic Probe Window miniature to another workspace. Touchpad dragging, live Picom previews, gestures, and animation remain unqualified.
 
 ## Architecture
 
@@ -57,19 +57,20 @@ Forty-eight synthetic cases across eight Meson test executables pass in normal b
 - [x] Add up to twelve keyboard-accessible Focus buttons per workspace using positive con_id commands.
 - [x] Add GTK name entry, Create, and Rename current actions backed by the async session API.
 - [x] Dismiss MacOverview after successful workspace/window selection or creation; retain the window on action failure so the error is visible.
+- [x] Bind Escape to dismiss the overview and verify it in the isolated Xvfb+i3 smoke when xdotool is available.
 - [x] Exercise workspace creation, current-workspace rename, pointer workspace selection, per-window Focus, explicit-source Move, and miniature drag/drop with xdotool in disposable Xvfb+i3 against a synthetic Xlib client.
 - [ ] Exercise pointer/touchpad drag and drop, Move, command rejection, and keyboard navigation against a controlled i3/Xorg session.
-- [x] Add `tests/run-i3-xvfb-smoke.sh` and verify app startup/window registration and Escape dismissal (when xdotool is available) against a disposable Xvfb+i3 instance; it does not access the active desktop.
+- [x] Add `tests/run-i3-xvfb-smoke.sh` and verify app startup/window registration and Escape dismissal against a disposable Xvfb+i3 instance; it does not access the active desktop.
 - [x] Cover initial snapshot, event invalidation, reconnect resynchronization, quoted workspace commands, con_id focus and move commands, and command rejection with synthetic IPC fixtures.
 Synthetic IPC tests validate focus, move, create, and rename commands. Controlled GTK checks cover create, rename, workspace selection, Focus, explicit-source Move, and drag/drop of a synthetic Xlib client. Workspace selection switched to the target and removed the overview window from i3 GET_TREE. Touchpad drag and live compositor behavior remain unqualified.
 
 ### 3. Preview provider
 
 - [x] Add an optional read-only X11 probe for Composite/Damage extensions and the per-screen compositor selection owner; it performs no redirection or capture.
-- [ ] Qualify naming pixmaps only for visible windows and handle asynchronous X errors without changing redirection ownership.
+- [x] Add a checked XCB helper that requires viewable client/frame windows, tolerates client BadMatch by trying the immediate frame, returns crop offsets, and never changes redirection ownership.
 - [x] Add a bounded memory-only snapshot cache model with live/cached/placeholder states, hidden-capture rejection, 16 MiB per-snapshot and 64 MiB/256-entry total limits, resize invalidation, and window-ID generation invalidation.
 - [ ] Connect the model to an XComposite provider only after compositor ownership and visible-window behavior are qualified.
-- Detect whether visible windows can be named through XComposite while Picom is active.
+- [x] Verify unredirected failure, Picom frame pixmap naming, cross-connection pixmap access, and hidden-window rejection with synthetic Xvfb+i3 clients. The test emitted no pixels to the host desktop.
 - Use XDamage for visible-window updates and coalesce damage.
 - Copy captures into application-owned cache before unmap; label them cached and stale.
 - Invalidate on close, XID reuse, remap, resize, visual changes, and i3 restart.
@@ -91,13 +92,13 @@ Synthetic IPC tests validate focus, move, create, and rename commands. Controlle
 - [x] Install and remove the package in a disposable `fakeroot pacman --root` under `/tmp`; verify the executable and desktop entry are removed. No host files or package database were touched; dependencies were skipped inside the empty root with `-Udd`.
 - [x] Upgrade v1 to v233 and remove it in a disposable `fakeroot pacman --root`; confirm an unmanaged sentinel survives and package-owned files are removed. Dependencies were skipped inside the isolated root, and no host files or package database were touched. The package contains no user configuration.
 - [x] Keep Xorg/i3 as optional runtime integration; do not require Apple hardware or a custom kernel.
-- [x] Keep X11, XComposite, and XDamage development dependencies optional for the read-only probe.
+- [x] Keep X11, XComposite, XDamage, XCB, and XCB-Composite development dependencies optional for preview helpers; the application remains independent of them.
 - mac-applet may expose preferences later, but MacOverview remains independently usable.
 - Preserve user Touchégg configuration and detect gesture conflicts; never rewrite it silently.
 
 ## Qualification boundaries
 
-- Synthetic tests do not qualify behavior with a live i3 session, Picom, XComposite, Touchégg, or Retina display.
+- Synthetic protocol tests do not qualify behavior on a user's i3 session, Picom setup, Touchégg, or Retina display. The optional private Xvfb+i3+Picom test qualifies only the XCB pixmap lookup contract with synthetic clients.
 - Hidden-workspace live previews are not promised.
 - Smooth 60 Hz, low idle use, and finger tracking remain measured goals, not implemented or qualified claims.
 - Do not wake a runtime-suspended Radeon for rendering.

@@ -33,10 +33,30 @@ static void test_probe_rejects_missing_display(void)
     g_assert_cmpuint(capabilities.compositor_owner, ==, None);
 }
 
+static void test_name_rejects_invalid_arguments(void)
+{
+    xcb_pixmap_t pixmap = 42;
+    gint offset_x = 4;
+    gint offset_y = 5;
+    GError *error = NULL;
+    g_assert_false(preview_x11_name_visible_window(NULL, 1, &pixmap,
+        &offset_x, &offset_y, &error));
+    g_assert_cmpuint(pixmap, ==, XCB_PIXMAP_NONE);
+    g_assert_cmpint(offset_x, ==, 0);
+    g_assert_cmpint(offset_y, ==, 0);
+    g_assert_error(error, PREVIEW_X11_ERROR,
+                   PREVIEW_X11_ERROR_INVALID_ARGUMENT);
+    g_clear_error(&error);
+    g_assert_false(preview_x11_name_visible_window(NULL, 1, &pixmap,
+        NULL, NULL, NULL));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/preview-x11/visible-requirements", test_visible_name_requirements);
     g_test_add_func("/preview-x11/no-display", test_probe_rejects_missing_display);
+    g_test_add_func("/preview-x11/name-invalid-arguments",
+                    test_name_rejects_invalid_arguments);
     return g_test_run();
 }
