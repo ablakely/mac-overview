@@ -1,5 +1,6 @@
 #include <gtk/gtk.h>
 
+#include "i3_layout.h"
 #include "i3_session.h"
 
 struct app_state {
@@ -98,86 +99,6 @@ static struct i3_tree_node *find_workspace(struct i3_tree_node *node,
     return NULL;
 }
 
-struct draw_area { gdouble x, y, width, height; };
-
-static struct draw_area node_area(const struct i3_tree_node *node,
-                                  const struct i3_tree_node *workspace,
-                                  struct draw_area fallback)
-{
-    if (!node->rect.valid || !workspace->rect.valid ||
-        workspace->rect.width <= 0 || workspace->rect.height <= 0)
-        return fallback;
-    gdouble sx = fallback.width / (gdouble)workspace->rect.width;
-    gdouble sy = fallback.height / (gdouble)workspace->rect.height;
-    return (struct draw_area){
-        fallback.x + ((gdouble)node->rect.x - (gdouble)workspace->rect.x) * sx,
-        fallback.y + ((gdouble)node->rect.y - (gdouble)workspace->rect.y) * sy,
-        (gdouble)node->rect.width * sx,
-        (gdouble)node->rect.height * sy
-    };
-}
-
-static void draw_node(cairo_t *cr, const struct i3_tree_node *node,
-                      const struct i3_tree_node *workspace,
-                      struct draw_area fallback, guint depth, guint *count,
-                      gdouble foreground)
-{
-    if (!node || depth > I3_TREE_MAX_DEPTH || ++*count > 1000U) return;
-    struct draw_area area = node == workspace ? fallback :
-        node_area(node, workspace, fallback);
-    if (node->nodes && node->nodes->len) {
-        for (guint i = 0; i < node->nodes->len; i++) {
-            struct i3_tree_node *child = g_ptr_array_index(node->nodes, i);
-            struct draw_area slot = area;
-            if (!child->rect.valid) {
-                gboolean vertical = g_strcmp0(node->layout, "splitv") == 0 ||
-                    g_strcmp0(node->layout, "stacked") == 0 ||
-                    g_strcmp0(node->layout, "tabbed") == 0;
-                if (vertical) {
-                    slot.height = area.height / node->nodes->len;
-                    slot.y += slot.height * i;
-                } else {
-                    slot.width = area.width / node->nodes->len;
-                    slot.x += slot.width * i;
-                }
-            }
-            draw_node(cr, child, workspace, slot, depth + 1U, count, foreground);
-        }
-    }
-    if (node->floating_nodes) {
-        for (guint i = 0; i < node->floating_nodes->len; i++) {
-            struct i3_tree_node *child = g_ptr_array_index(node->floating_nodes, i);
-            draw_node(cr, child, workspace, area, depth + 1U, count, foreground);
-        }
-    }
-    gboolean leaf = (!node->nodes || node->nodes->len == 0) &&
-                    (!node->floating_nodes || node->floating_nodes->len == 0);
-    if (!leaf || area.width < 2 || area.height < 2) return;
-    gdouble inset = 2.0;
-    cairo_rectangle(cr, area.x + inset, area.y + inset,
-                    area.width - inset * 2, area.height - inset * 2);
-    if (foreground > 0.5) cairo_set_source_rgb(cr, 0.28, 0.32, 0.38);
-    else cairo_set_source_rgb(cr, 0.87, 0.89, 0.92);
-    cairo_fill_preserve(cr);
-    cairo_set_line_width(cr, node->focused ? 3.0 : 1.0);
-    if (node->focused) cairo_set_source_rgb(cr, 0.20, 0.48, 0.88);
-    else if (foreground > 0.5) cairo_set_source_rgb(cr, 0.64, 0.68, 0.74);
-    else cairo_set_source_rgb(cr, 0.42, 0.47, 0.54);
-    cairo_stroke(cr);
-    if (node->name && area.width > 24 && area.height > 14) {
-        cairo_save(cr);
-        cairo_rectangle(cr, area.x + 6, area.y + 3,
-                        MAX(0.0, area.width - 12), MAX(0.0, area.height - 6));
-        cairo_clip(cr);
-        cairo_set_source_rgb(cr, foreground > 0.5 ? 1.0 : 0.12,
-                             foreground > 0.5 ? 1.0 : 0.14,
-                             foreground > 0.5 ? 1.0 : 0.18);
-        cairo_move_to(cr, area.x + 7, area.y + 17);
-        cairo_show_text(cr, node->name);
-        cairo_restore(cr);
-    }
-}
-
 static void draw_workspace(GtkDrawingArea *drawing, cairo_t *cr, int width,
                            int height, gpointer user_data)
 {
@@ -197,14 +118,54 @@ static void draw_workspace(GtkDrawingArea *drawing, cairo_t *cr, int width,
         cairo_show_text(cr, "Layout unavailable");
         return;
     }
-    struct draw_area area = {8, 8, MAX(1, width - 16), MAX(1, height - 16)};
-    guint count = 0;
-    draw_node(cr, workspace, workspace, area, 0, &count, foreground);
-    if (count > 1000U) {
+    GError *error = NULL;
+    struct i3_layout *layout = i3_layout_build(workspace,
+        I3_LAYOUT_MAX_CELLS, &error);
+    if (!layout) {
+        cairo_set_source_rgb(cr, foreground, foreground, foreground);
+        cairo_move_to(cr, 12, 24);
+        cairo_show_text(cr, error ? error->message : "Layout unavailable");
+        g_clear_error(&error);
+        return;
+    }
+    gdouble x_scale = MAX(1, width - 16) / 1.0;
+    gdouble y_scale = MAX(1, height - 16) / 1.0;
+    for (guint i = 0; i < layout->cells->len; i++) {
+        const struct i3_layout_cell *cell = g_ptr_array_index(layout->cells, i);
+        if (cell->width <= 0 || cell->height <= 0) continue;
+        gdouble x = 8 + cell->x * x_scale;
+        gdouble y = 8 + cell->y * y_scale;
+        gdouble cell_width = cell->width * x_scale;
+        gdouble cell_height = cell->height * y_scale;
+        if (cell_width < 2 || cell_height < 2) continue;
+        cairo_rectangle(cr, x + 2, y + 2, cell_width - 4, cell_height - 4);
+        if (foreground > 0.5) cairo_set_source_rgb(cr, 0.28, 0.32, 0.38);
+        else cairo_set_source_rgb(cr, 0.87, 0.89, 0.92);
+        cairo_fill_preserve(cr);
+        cairo_set_line_width(cr, cell->focused ? 3.0 : 1.0);
+        if (cell->focused) cairo_set_source_rgb(cr, 0.20, 0.48, 0.88);
+        else if (foreground > 0.5) cairo_set_source_rgb(cr, 0.64, 0.68, 0.74);
+        else cairo_set_source_rgb(cr, 0.42, 0.47, 0.54);
+        cairo_stroke(cr);
+        if (cell->name && cell_width > 24 && cell_height > 14) {
+            cairo_save(cr);
+            cairo_rectangle(cr, x + 6, y + 3, cell_width - 12,
+                            cell_height - 6);
+            cairo_clip(cr);
+            cairo_set_source_rgb(cr, foreground > 0.5 ? 1.0 : 0.12,
+                                 foreground > 0.5 ? 1.0 : 0.14,
+                                 foreground > 0.5 ? 1.0 : 0.18);
+            cairo_move_to(cr, x + 7, y + 17);
+            cairo_show_text(cr, cell->name);
+            cairo_restore(cr);
+        }
+    }
+    if (layout->truncated) {
         cairo_set_source_rgb(cr, foreground, foreground, foreground);
         cairo_move_to(cr, 12, height - 8);
         cairo_show_text(cr, "Layout truncated for display");
     }
+    i3_layout_free(layout);
 }
 
 static void workspace_view_free(gpointer data)
