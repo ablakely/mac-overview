@@ -3,12 +3,9 @@
 #include <glib.h>
 #include <string.h>
 
-static void write_le32(uint8_t *bytes, uint32_t value)
+static void write_native32(uint8_t *bytes, uint32_t value)
 {
-    bytes[0] = (uint8_t)value;
-    bytes[1] = (uint8_t)(value >> 8);
-    bytes[2] = (uint8_t)(value >> 16);
-    bytes[3] = (uint8_t)(value >> 24);
+    memcpy(bytes, &value, sizeof(value));
 }
 
 static void test_incomplete_header(void)
@@ -24,8 +21,8 @@ static void test_valid_header(void)
     uint8_t header[I3_IPC_HEADER_SIZE] = {0};
     uint32_t type = 0, size = 0;
     memcpy(header, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
-    write_le32(header + 6, 17);
-    write_le32(header + 10, 4);
+    write_native32(header + 6, 17);
+    write_native32(header + 10, 4);
     g_assert_cmpint(i3_ipc_decode_header(header, sizeof(header), &type, &size), ==, 1);
     g_assert_cmpuint(size, ==, 17);
     g_assert_cmpuint(type, ==, 4);
@@ -43,7 +40,7 @@ static void test_oversized_payload(void)
     uint8_t header[I3_IPC_HEADER_SIZE] = {0};
     uint32_t type = 0, size = 0;
     memcpy(header, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
-    write_le32(header + 6, I3_IPC_MAX_PAYLOAD + 1U);
+    write_native32(header + 6, I3_IPC_MAX_PAYLOAD + 1U);
     g_assert_cmpint(i3_ipc_decode_header(header, sizeof(header), &type, &size), ==, -1);
 }
 
@@ -61,8 +58,8 @@ static void test_incomplete_payload(void)
     uint8_t frame[I3_IPC_HEADER_SIZE + 3] = {0};
     struct i3_ipc_frame decoded;
     memcpy(frame, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
-    write_le32(frame + 6, 3);
-    write_le32(frame + 10, 7);
+    write_native32(frame + 6, 3);
+    write_native32(frame + 10, 7);
     g_assert_cmpint(i3_ipc_decode_frame(frame, sizeof(frame) - 1, &decoded), ==, 0);
 }
 
@@ -71,8 +68,8 @@ static void test_complete_payload(void)
     uint8_t frame[I3_IPC_HEADER_SIZE + 3] = {0};
     struct i3_ipc_frame decoded;
     memcpy(frame, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
-    write_le32(frame + 6, 3);
-    write_le32(frame + 10, 7);
+    write_native32(frame + 6, 3);
+    write_native32(frame + 10, 7);
     memcpy(frame + I3_IPC_HEADER_SIZE, "abc", 3);
     g_assert_cmpint(i3_ipc_decode_frame(frame, sizeof(frame), &decoded), ==, 1);
     g_assert_cmpuint(decoded.message_type, ==, 7);
@@ -86,11 +83,11 @@ static void test_coalesced_frames(void)
     uint8_t frames[I3_IPC_HEADER_SIZE * 2] = {0};
     struct i3_ipc_frame decoded;
     memcpy(frames, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
-    write_le32(frames + 6, 0);
-    write_le32(frames + 10, 4);
+    write_native32(frames + 6, 0);
+    write_native32(frames + 10, 4);
     memcpy(frames + I3_IPC_HEADER_SIZE, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
-    write_le32(frames + I3_IPC_HEADER_SIZE + 6, 0);
-    write_le32(frames + I3_IPC_HEADER_SIZE + 10, 7);
+    write_native32(frames + I3_IPC_HEADER_SIZE + 6, 0);
+    write_native32(frames + I3_IPC_HEADER_SIZE + 10, 7);
     g_assert_cmpint(i3_ipc_decode_frame(frames, sizeof(frames), &decoded), ==, 1);
     g_assert_cmpuint(decoded.message_type, ==, 4);
     g_assert_cmpuint(decoded.frame_length, ==, I3_IPC_HEADER_SIZE);
