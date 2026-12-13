@@ -1,6 +1,7 @@
 #include <gtk/gtk.h>
 
 #include "i3_layout.h"
+#include "i3_search.h"
 #include "i3_session.h"
 
 struct app_state {
@@ -9,6 +10,7 @@ struct app_state {
     GtkWidget *workspace_list;
     GtkWidget *move_target;
     GtkWidget *workspace_name;
+    GtkWidget *search_entry;
     struct i3_workspace_session *session;
     struct i3_tree_node *tree;
     gboolean closed;
@@ -43,6 +45,21 @@ static void clear_workspace_list(struct app_state *state)
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(state->workspace_list)) != NULL)
         gtk_list_box_remove(GTK_LIST_BOX(state->workspace_list), child);
+}
+
+static gboolean workspace_row_filter(GtkListBoxRow *row, gpointer user_data)
+{
+    struct app_state *state = user_data;
+    const gchar *text = g_object_get_data(G_OBJECT(row), "workspace-search-text");
+    const gchar *query = gtk_editable_get_text(GTK_EDITABLE(state->search_entry));
+    return text && i3_search_text_matches(text, query);
+}
+
+static void search_changed(GtkEditable *editable, gpointer user_data)
+{
+    (void)editable;
+    struct app_state *state = user_data;
+    gtk_list_box_invalidate_filter(GTK_LIST_BOX(state->workspace_list));
 }
 
 static gchar *try_strdup(const gchar *text)
@@ -351,6 +368,14 @@ static void snapshot_received(const struct i3_tree_node *tree,
             g_object_set_data_full(G_OBJECT(row), "workspace-name",
                                    g_strdup(workspace->name), g_free);
         if (row) {
+            struct i3_tree_node *workspace_node = find_workspace(state->tree,
+                workspace->name, 0);
+            gchar *search_text = i3_search_workspace_text(workspace_node);
+            if (search_text)
+                g_object_set_data_full(G_OBJECT(row), "workspace-search-text",
+                                       search_text, g_free);
+        }
+        if (row) {
             g_object_set_data(G_OBJECT(row), "workspace-app-state", state);
             GtkDropTarget *target = gtk_drop_target_new(G_TYPE_INT64,
                                                         GDK_ACTION_MOVE);
@@ -369,6 +394,7 @@ static void snapshot_received(const struct i3_tree_node *tree,
         gtk_widget_set_margin_top(empty, 16);
         gtk_list_box_append(GTK_LIST_BOX(state->workspace_list), empty);
     }
+    gtk_list_box_invalidate_filter(GTK_LIST_BOX(state->workspace_list));
     set_status(state, "Connected to i3 · workspace data is current");
 }
 
@@ -723,6 +749,13 @@ static void activate(GtkApplication *application, gpointer user_data)
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), state->workspace_list);
     g_signal_connect(state->workspace_list, "row-selected",
                      G_CALLBACK(workspace_row_selected), state);
+    gtk_list_box_set_filter_func(GTK_LIST_BOX(state->workspace_list),
+                                 workspace_row_filter, state, NULL);
+    state->search_entry = gtk_search_entry_new();
+    gtk_widget_set_hexpand(state->search_entry, TRUE);
+    gtk_box_append(GTK_BOX(box), state->search_entry);
+    g_signal_connect(state->search_entry, "search-changed",
+                     G_CALLBACK(search_changed), state);
     g_signal_connect(window, "close-request", G_CALLBACK(close_requested), state);
 
     gtk_window_present(GTK_WINDOW(window));
