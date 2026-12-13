@@ -104,6 +104,7 @@ void i3_ipc_event_watch_stop(struct i3_ipc_event_watch *watch);
 void i3_ipc_event_watch_free(struct i3_ipc_event_watch *watch);
 
 struct i3_ipc_event_session;
+/* Session callbacks and stop/free run on the thread-default GMainContext used at start. */
 struct i3_ipc_event_session *i3_ipc_event_session_start(
     const gchar *socket_path, i3_ipc_event_callback event_callback,
     i3_ipc_event_error_callback error_callback, gpointer user_data);
