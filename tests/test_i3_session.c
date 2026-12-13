@@ -21,6 +21,8 @@ struct client_result {
     guint online;
     guint offline;
     guint reported_errors;
+    guint focus_successes;
+    guint focus_rejections;
     guint timeout_source;
     GError *error;
 };
@@ -79,6 +81,33 @@ static gboolean write_event(GIOStream *stream, guint32 type, const gchar *json,
     return ok;
 }
 
+static gboolean read_command_payload(GIOStream *stream, const gchar *expected,
+                                     GError **error)
+{
+    guint8 header[I3_IPC_HEADER_SIZE];
+    gsize n = 0;
+    guint32 type = 0, length = 0;
+    if (!g_input_stream_read_all(g_io_stream_get_input_stream(stream), header,
+            sizeof(header), &n, NULL, error) || n != sizeof(header) ||
+        i3_ipc_decode_header(header, sizeof(header), &type, &length) != 1 ||
+        type != I3_IPC_RUN_COMMAND || length != strlen(expected)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "unexpected i3 focus command frame");
+        return FALSE;
+    }
+    gchar *actual = g_malloc((gsize)length + 1U);
+    if (!g_input_stream_read_all(g_io_stream_get_input_stream(stream), actual,
+            length, &n, NULL, error) || n != length ||
+        memcmp(actual, expected, length) != 0) {
+        g_free(actual);
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "workspace name was not safely quoted");
+        return FALSE;
+    }
+    g_free(actual);
+    return TRUE;
+}
+
 static gpointer fixture_server(gpointer data)
 {
     struct fixture *fixture = data;
@@ -133,6 +162,15 @@ static gpointer fixture_server(gpointer data)
         !read_request(G_IO_STREAM(control), &type, &error) || type != I3_IPC_GET_WORKSPACES ||
         !write_reply(G_IO_STREAM(control), I3_IPC_GET_WORKSPACES, "[]", &error))
         goto done;
+    if (!read_command_payload(G_IO_STREAM(control),
+            "workspace \"desk\\\"; mode resize; #\"", &error) ||
+        !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
+                     "[{\"success\":true}]", &error))
+        goto done;
+    if (!read_command_payload(G_IO_STREAM(control), "workspace \"blocked\"", &error) ||
+        !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
+                     "[{\"success\":false,\"error\":\"synthetic rejection\"}]", &error))
+        goto done;
     g_mutex_lock(&fixture->lock);
     while (fixture->observed_snapshots < 3U)
         g_cond_wait(&fixture->snapshot_ready, &fixture->lock);
@@ -159,6 +197,9 @@ done:
     return NULL;
 }
 
+static void focus_completed(gboolean success, const GError *error, gpointer data);
+static void focus_rejected(gboolean success, const GError *error, gpointer data);
+
 static void snapshot_received(const struct i3_tree_node *tree,
                              const GPtrArray *workspaces, gpointer data)
 {
@@ -170,7 +211,36 @@ static void snapshot_received(const struct i3_tree_node *tree,
     result->fixture->observed_snapshots++;
     g_cond_broadcast(&result->fixture->snapshot_ready);
     g_mutex_unlock(&result->fixture->lock);
-    if (result->snapshots == 3U) g_main_loop_quit(result->loop);
+    if (result->snapshots == 3U)
+        i3_workspace_session_focus_async(result->session,
+            "desk\"; mode resize; #", focus_completed, result);
+}
+
+static void focus_completed(gboolean success, const GError *error, gpointer data)
+{
+    struct client_result *result = data;
+    if (success) {
+        result->focus_successes++;
+        i3_workspace_session_focus_async(result->session, "blocked",
+                                         focus_rejected, result);
+        return;
+    }
+    if (!result->error)
+        result->error = error ? g_error_copy(error) :
+            g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "focus command failed without an error");
+    g_main_loop_quit(result->loop);
+}
+
+static void focus_rejected(gboolean success, const GError *error, gpointer data)
+{
+    struct client_result *result = data;
+    if (!success && error && error->code == G_IO_ERROR_FAILED)
+        result->focus_rejections++;
+    else if (!result->error)
+        result->error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+                                            "i3 rejection was not surfaced");
+    g_main_loop_quit(result->loop);
 }
 
 static void session_state(enum i3_workspace_session_state state, gpointer data)
@@ -229,6 +299,8 @@ static void test_event_invalidation_and_reconnect_resync(void)
     g_assert_cmpuint(result.online, ==, 3);
     g_assert_cmpuint(result.offline, >=, 1);
     g_assert_cmpuint(result.reported_errors, >=, 1);
+    g_assert_cmpuint(result.focus_successes, ==, 1);
+    g_assert_cmpuint(result.focus_rejections, ==, 1);
     g_main_loop_unref(result.loop);
     g_object_unref(address);
     g_object_unref(fixture.listener);
