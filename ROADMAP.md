@@ -27,7 +27,7 @@ Chosen project license: MIT, matching the MacControl owner's existing macfand li
 ### 0. Repository and protocol foundation
 
 - Add project instructions, roadmap, license, GTK shell, Meson build, and i3 IPC frame decoder.
-- Test valid, incomplete, oversized, and malformed frames with synthetic bytes.
+- [x] Test valid, incomplete, oversized, and malformed frames and bounded native-endian request encoding with synthetic bytes.
 - No live session integration or feature claims.
 
 ### 1. i3 state model
