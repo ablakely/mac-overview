@@ -10,6 +10,10 @@
 #define I3_IPC_MAGIC_SIZE 6U
 #define I3_IPC_HEADER_SIZE 14U
 #define I3_IPC_MAX_PAYLOAD (8U * 1024U * 1024U)
+#define I3_IPC_EVENT_MASK 0x80000000U
+#define I3_IPC_GET_WORKSPACES 1U
+#define I3_IPC_SUBSCRIBE 2U
+#define I3_IPC_GET_TREE 4U
 
 struct i3_ipc_frame
 {
@@ -28,6 +32,10 @@ struct i3_ipc_message {
     uint32_t message_type;
     GBytes *payload;
 };
+
+gboolean i3_ipc_message_is_event(const struct i3_ipc_message *message);
+gboolean i3_ipc_subscription_succeeded(const uint8_t *json, size_t length,
+                                        GError **error);
 
 /* 1: complete valid header, 0: more bytes are needed, -1: invalid header. */
 int i3_ipc_decode_header(const uint8_t *bytes, size_t length,
