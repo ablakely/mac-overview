@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MacOverview
+Comment=Browse and organize i3 workspaces
+Exec=mac-overview
+TryExec=mac-overview
+Terminal=false
+Categories=Utility;
+StartupNotify=true
