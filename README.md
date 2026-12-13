@@ -4,7 +4,7 @@ MacOverview is a planned, optional Linux desktop application inspired by Mission
 
 ## Project status
 
-This repository was empty at bootstrap. The initial commit adds project instructions, a roadmap, a GTK application shell, and synthetic tests for i3 IPC framing. It does **not** implement workspace overview, previews, window movement, gestures, or animation. Those remain roadmap items.
+The repository bootstrap provides project instructions, a roadmap, a GTK application shell, and a bounded i3 IPC header/frame decoder. Eight synthetic cases cover malformed, incomplete, complete, and coalesced frames. It does **not** implement workspace overview, a live i3 connection, previews, window movement, gestures, or animation. Those remain roadmap items.
 
 ## Design boundaries
 
