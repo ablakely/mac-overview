@@ -4,7 +4,7 @@ MacOverview is a planned, optional Linux desktop application inspired by Mission
 
 ## Project status
 
-The repository bootstrap provides project instructions, a roadmap, a GTK application shell, bounded i3 IPC framing, and a bounded JSON parsers for GET_TREE and GET_WORKSPACES. Twenty-one synthetic cases cover bounded native-endian request encoding and frame validation, nested tiling/floating trees, workspace visibility/focus and output association, malformed data, and structural limits. It does **not** implement workspace overview, a live i3 connection, previews, window movement, gestures, or animation. Those remain roadmap items.
+The repository bootstrap provides project instructions, a roadmap, a GTK application shell, bounded i3 IPC framing, and a bounded JSON parsers for GET_TREE and GET_WORKSPACES. Twenty-three synthetic cases cover bounded native-endian request encoding, incremental/coalesced frame decoding, nested tiling/floating trees, workspace visibility/focus and output association, malformed data, and structural limits. It does **not** implement workspace overview, a live i3 connection, previews, window movement, gestures, or animation. Those remain roadmap items.
 
 ## Design boundaries
 
