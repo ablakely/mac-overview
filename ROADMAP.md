@@ -77,7 +77,7 @@ Synthetic IPC tests validate focus, move, create, and rename commands. Controlle
 - [x] Use acknowledged XDamage NonEmpty notifications to refresh visible thumbnails without polling; coalesce while a capture is in flight and keep XCB event dispatch bounded.
 - Copy captures into application-owned cache before unmap; label them cached and stale.
 - [x] Invalidate after destroyed windows leave the i3 tree and on client resize; refresh when a window returns to a visible workspace.
-- [ ] Handle visual changes and i3 restart generation boundaries explicitly.
+- [x] Handle i3 restart generation boundaries explicitly: cancel old capture work, invalidate cached pixels/watch state, advance preview generations, and recapture from the synchronized snapshot after reconnect. XDamage remains the source of visible visual-change updates.
 - Fall back to app icons or neutral placeholders. Never map hidden windows or change workspace to obtain pixels. The UI test changes the current workspace only as a user action to verify that hidden sources remain untouched and are recaptured after returning.
 
 ### 4. Rendering and interaction
@@ -114,8 +114,10 @@ Synthetic IPC tests validate focus, move, create, and rename commands. Controlle
 
 ## Progress update (2026-12-13)
 
-Published preview checkpoint: GitHub `main` at `e4ea461f78c220bb6b97da30e831ff8892d2da52` (source tree matches the local preview checkpoint). Current development adds reversible 180 ms entry/exit fades, honoring GTK's `gtk-enable-animations`, plus single-instance `--toggle` and an optional Touchégg three-finger-up `RUN_COMMAND` example. `tests/run-i3-xvfb-smoke.sh` passed in normal, ASan/UBSan, and GCC analyzer builds, including close cancellation, dismissal, re-open, invalid input retention, and Escape dismissal.
+Published checkpoints: preview capture at GitHub `main` `e4ea461f78c220bb6b97da30e831ff8892d2da52`, followed by animation and Touchégg support at `cc68e428496aeb29ce2f495fc3f763106d5b0d9e`. The latest source tree matches local commit `219ffb3cc4286dc5c2404931fdd32840fbdc0db5`. Current implementation adds reversible 180 ms entry/exit fades, honoring GTK's `gtk-enable-animations`, plus single-instance `--toggle` and an optional Touchégg three-finger-up `RUN_COMMAND` example. `tests/run-i3-xvfb-smoke.sh` passed in normal, ASan/UBSan, and GCC analyzer builds, including close cancellation, dismissal, re-open, invalid input retention, and Escape dismissal.
 
 The cached-thumbnail UI fixture now keeps both workspace rows visible on a private 1440x1800 Xvfb screen. It passes in normal, ASan/UBSan, and analyzer builds and verifies GTK actually draws a cached hidden-workspace thumbnail, performs no hidden pixel recapture after the source repaints, and refreshes after the source returns visible. The visibility reconciliation now queues GTK miniature redraws when a preview changes between live and cached state. The full Meson matrix passes 9/9 executables in normal, ASan/UBSan, and analyzer configurations; the optional XCB-Damage-disabled build passes 7/7. Staged installation places the executable, desktop file, and Touchégg guide under `/usr` using `DESTDIR`.
+
+The private preview UI fixture now restarts i3 on its fixed test IPC socket after proving hidden-workspace behavior. It verifies the reconnect invalidates cached preview generations and triggers a fresh capture while preserving synthetic clients. Normal, ASan/UBSan, and analyzer Xvfb+i3+Picom runs passed. These synthetic checks do not qualify live Picom/Touchégg behavior or native Retina frame pacing.
 
 Physical Touchégg delivery and animation frame pacing remain unqualified. The Xvfb display uses Cairo and cannot qualify Retina/Intel Iris Pro performance, sustained high-motion throughput, or 60 Hz deadlines. Next: measure per-frame update cost and idle overhead with synthetic layouts, then add a repeatable native-resolution benchmark design for a separately scheduled real-panel qualification.

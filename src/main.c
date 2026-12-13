@@ -439,6 +439,45 @@ static void reconcile_preview_visibility(struct app_state *state)
     }
 }
 
+static void stop_damage_watch(struct app_state *state, guint32 window_id);
+
+static void reset_preview_epoch(struct app_state *state)
+{
+    if (!state || !state->preview_generations) return;
+    if (state->preview_cancellable) {
+        g_cancellable_cancel(state->preview_cancellable);
+        g_clear_object(&state->preview_cancellable);
+    }
+    state->preview_cancellable = g_cancellable_new();
+
+    while (state->damage_watches && g_hash_table_size(state->damage_watches)) {
+        GHashTableIter watch_iter;
+        gpointer key = NULL;
+        g_hash_table_iter_init(&watch_iter, state->damage_watches);
+        if (!g_hash_table_iter_next(&watch_iter, &key, NULL)) break;
+        stop_damage_watch(state, GPOINTER_TO_UINT(key));
+    }
+
+    GHashTableIter iter;
+    gpointer key = NULL;
+    gpointer value = NULL;
+    g_hash_table_iter_init(&iter, state->preview_generations);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+        guint32 window_id = GPOINTER_TO_UINT(key);
+        preview_cache_invalidate(state->preview_cache, window_id);
+        forget_preview_image(state, key);
+        g_hash_table_remove(state->preview_images, key);
+        state->next_preview_generation++;
+        if (state->next_preview_generation == 0U)
+            state->next_preview_generation++;
+        *(guint64 *)value = state->next_preview_generation;
+    }
+    /* In-flight callbacks retain their entries until completion. Their old
+     * generations cannot publish, and they will request the new epoch. */
+    queue_miniature_draws(state->workspace_list);
+    g_debug("invalidated cached previews at the i3 reconnect boundary");
+}
+
 static guint64 *preview_generation(struct app_state *state, guint32 window_id)
 {
     return state && state->preview_generations
@@ -453,6 +492,7 @@ static void request_preview(struct app_state *state, guint32 window_id,
 static gboolean preview_damage_ready(gint fd, GIOCondition condition,
                                      gpointer user_data);
 static gboolean preview_damage_drain_idle(gpointer user_data);
+static void stop_damage_watch(struct app_state *state, guint32 window_id);
 
 static gboolean find_window_workspace_name(
     const struct i3_tree_node *node, guint32 window_id,
@@ -1317,6 +1357,9 @@ static void session_state_changed(enum i3_workspace_session_state session_state,
     struct app_state *state = user_data;
     if (state->closed) return;
     if (session_state == I3_WORKSPACE_SESSION_OFFLINE) {
+#ifdef HAVE_PREVIEW_PROVIDER
+        reset_preview_epoch(state);
+#endif
         clear_workspace_list(state);
         set_status(state, "i3 disconnected · waiting to reconnect");
     } else if (session_state == I3_WORKSPACE_SESSION_SYNCING) {

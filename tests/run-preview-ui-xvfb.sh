@@ -38,7 +38,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-printf 'font pango:monospace 8\n' > "$tmp/i3.conf"
+printf 'font pango:monospace 8\nipc-socket %s/i3.sock\n' "$tmp" > "$tmp/i3.conf"
 Xvfb -displayfd 3 -screen 0 1440x1800x24 -nolisten tcp -ac \
     3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 &
 xvfb_pid=$!
@@ -164,7 +164,6 @@ while [ "$stable" -lt 4 ]; do
         exit 1
     }
 done
-captures=$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)
 move_result=$(DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
     i3-msg '[title="^MacOverview$"] move container to workspace "mac-overview-preview-monitor"')
 printf '%s' "$move_result" | grep -q '"success":true' || {
@@ -244,6 +243,43 @@ while ! grep -q 'drew live GTK thumbnail for X11 window' "$tmp/app.log"; do
     tries=$((tries + 1))
     [ "$tries" -lt 100 ] || {
         echo "MacOverview did not draw the refreshed live thumbnail" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+captures=$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)
+kill "$i3_pid"
+wait "$i3_pid" 2>/dev/null || true
+i3_pid=
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3 --shmlog-size=0 --config "$tmp/i3.conf" >"$tmp/i3-restart.log" 2>&1 &
+i3_pid=$!
+tries=0
+while ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_workspaces >/dev/null 2>&1; do
+    kill -0 "$i3_pid" 2>/dev/null || { cat "$tmp/i3-restart.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || { echo "i3 IPC did not recover after restart" >&2; exit 1; }
+    sleep 0.05
+done
+tries=0
+while ! grep -q 'invalidated cached previews at the i3 reconnect boundary' "$tmp/app.log"; do
+    kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || {
+        echo "MacOverview did not invalidate previews at the i3 reconnect boundary" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+tries=0
+while [ "$(grep -c 'preview capture stored for X11 window' "$tmp/app.log" || true)" -le "$captures" ]; do
+    kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 150 ] || {
+        echo "MacOverview did not recapture previews after i3 restart" >&2
         cat "$tmp/app.log" >&2
         exit 1
     }
