@@ -472,6 +472,59 @@ static void test_async_event_subscription(void)
     g_clear_error(&context.error); g_object_unref(connection); g_main_loop_unref(context.loop);
 }
 
+struct event_watch_test_context {
+    GMainLoop *loop;
+    struct i3_ipc_event_watch *watch;
+    guint events;
+    GError *error;
+};
+
+static void watched_event(const struct i3_ipc_message *message, gpointer user_data)
+{
+    struct event_watch_test_context *context = user_data;
+    g_assert_true(i3_ipc_message_is_event(message));
+    context->events++;
+    if (context->events == 2) {
+        i3_ipc_event_watch_stop(context->watch);
+        g_main_loop_quit(context->loop);
+    }
+}
+
+static void watched_event_error(const GError *error, gpointer user_data)
+{
+    struct event_watch_test_context *context = user_data;
+    context->error = g_error_copy(error);
+    g_main_loop_quit(context->loop);
+}
+
+static void test_continuous_event_reader(void)
+{
+    GBytes *one = i3_ipc_encode_request(I3_IPC_EVENT_MASK, (const uint8_t *)"{}", 2);
+    GBytes *two = i3_ipc_encode_request(I3_IPC_EVENT_MASK | 1U,
+                                        (const uint8_t *)"{}", 2);
+    gsize one_size = 0, two_size = 0;
+    gconstpointer one_data = g_bytes_get_data(one, &one_size);
+    gconstpointer two_data = g_bytes_get_data(two, &two_size);
+    GByteArray *frames = g_byte_array_sized_new(one_size + two_size);
+    g_byte_array_append(frames, one_data, (guint)one_size);
+    g_byte_array_append(frames, two_data, (guint)two_size);
+    GBytes *combined = g_byte_array_free_to_bytes(frames);
+    GInputStream *input = g_memory_input_stream_new_from_bytes(combined);
+    GOutputStream *output = g_memory_output_stream_new_resizable();
+    GIOStream *connection = g_simple_io_stream_new(input, output);
+    struct event_watch_test_context context = {0};
+    context.loop = g_main_loop_new(NULL, FALSE);
+    context.watch = i3_ipc_event_watch_start(connection, watched_event,
+                                              watched_event_error, &context);
+    g_assert_nonnull(context.watch);
+    g_main_loop_run(context.loop);
+    g_assert_cmpuint(context.events, ==, 2); g_assert_no_error(context.error);
+    i3_ipc_event_watch_free(context.watch);
+    g_main_loop_unref(context.loop);
+    g_object_unref(connection); g_object_unref(input); g_object_unref(output);
+    g_bytes_unref(combined); g_bytes_unref(one); g_bytes_unref(two);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -493,5 +546,6 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-ipc/concurrent-query-rejected", test_concurrent_query_rejected);
     g_test_add_func("/i3-ipc/event-subscription", test_event_classification_and_subscription_ack);
     g_test_add_func("/i3-ipc/async-subscribe", test_async_event_subscription);
+    g_test_add_func("/i3-ipc/event-watch", test_continuous_event_reader);
     return g_test_run();
 }
