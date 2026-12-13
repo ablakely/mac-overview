@@ -72,6 +72,19 @@ static void test_depth_bound(void)
     g_assert_nonnull(error); g_clear_error(&error); g_string_free(json, TRUE);
 }
 
+static void test_max_depth_allowed(void)
+{
+    GString *json = g_string_new(NULL);
+    for (guint i = 0; i < I3_TREE_MAX_DEPTH; i++)
+        g_string_append(json, "{\"id\":1,\"type\":\"con\",\"nodes\":[");
+    g_string_append(json, "{\"id\":2,\"type\":\"con\"}");
+    for (guint i = 0; i < I3_TREE_MAX_DEPTH; i++) g_string_append(json, "]}");
+    GError *error = NULL;
+    struct i3_tree_node *root = i3_tree_parse((const guint8 *)json->str, json->len, &error);
+    g_assert_no_error(error); g_assert_nonnull(root);
+    i3_tree_node_free(root); g_string_free(json, TRUE);
+}
+
 static void test_node_count_bound(void)
 {
     GString *json = g_string_new("{\"id\":1,\"type\":\"root\",\"nodes\":[");
@@ -94,6 +107,7 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-tree/wrong-child-type", test_wrong_child_type);
     g_test_add_func("/i3-tree/size-bound", test_size_bound);
     g_test_add_func("/i3-tree/depth-bound", test_depth_bound);
+    g_test_add_func("/i3-tree/max-depth-allowed", test_max_depth_allowed);
     g_test_add_func("/i3-tree/node-count-bound", test_node_count_bound);
     return g_test_run();
 }
