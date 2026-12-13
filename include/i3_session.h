@@ -20,6 +20,8 @@ enum i3_workspace_session_state {
 };
 typedef void (*i3_workspace_session_state_callback)(
     enum i3_workspace_session_state state, gpointer user_data);
+typedef void (*i3_workspace_command_callback)(gboolean success,
+    const GError *error, gpointer user_data);
 
 /* All callbacks and stop/free calls run on the captured thread-default context. */
 struct i3_workspace_session *i3_workspace_session_start(
@@ -28,5 +30,9 @@ struct i3_workspace_session *i3_workspace_session_start(
     i3_workspace_session_state_callback state_callback, gpointer user_data);
 void i3_workspace_session_stop(struct i3_workspace_session *session);
 void i3_workspace_session_free(struct i3_workspace_session *session);
+/* Focus an existing workspace by its exact name; input is quoted and bounded. */
+void i3_workspace_session_focus_async(struct i3_workspace_session *session,
+    const gchar *workspace_name, i3_workspace_command_callback callback,
+    gpointer user_data);
 
 #endif
