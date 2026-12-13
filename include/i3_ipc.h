@@ -85,5 +85,15 @@ void i3_ipc_subscribe_events_async(GIOStream *event_connection,
                                    GAsyncReadyCallback callback, gpointer user_data);
 gboolean i3_ipc_subscribe_events_finish(GIOStream *event_connection,
                                         GAsyncResult *result, GError **error);
+struct i3_ipc_event_watch;
+typedef void (*i3_ipc_event_callback)(const struct i3_ipc_message *message,
+                                      gpointer user_data);
+typedef void (*i3_ipc_event_error_callback)(const GError *error,
+                                           gpointer user_data);
+struct i3_ipc_event_watch *i3_ipc_event_watch_start(
+    GIOStream *event_connection, i3_ipc_event_callback event_callback,
+    i3_ipc_event_error_callback error_callback, gpointer user_data);
+void i3_ipc_event_watch_stop(struct i3_ipc_event_watch *watch);
+void i3_ipc_event_watch_free(struct i3_ipc_event_watch *watch);
 
 #endif
