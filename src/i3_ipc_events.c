@@ -5,6 +5,110 @@
 #define I3_IPC_MAX_ACK_SIZE (64U * 1024U)
 static char subscribe_task_tag;
 
+struct i3_ipc_event_watch {
+    gint references;
+    gint stopping;
+    GIOStream *connection;
+    GCancellable *cancellable;
+    i3_ipc_event_callback event_callback;
+    i3_ipc_event_error_callback error_callback;
+    gpointer user_data;
+};
+
+static struct i3_ipc_event_watch *event_watch_ref(struct i3_ipc_event_watch *watch)
+{
+    g_atomic_int_inc(&watch->references);
+    return watch;
+}
+
+static void event_watch_unref(struct i3_ipc_event_watch *watch)
+{
+    if (!g_atomic_int_dec_and_test(&watch->references)) return;
+    g_object_unref(watch->connection);
+    g_object_unref(watch->cancellable);
+    g_free(watch);
+}
+
+static void event_watch_read_done(GObject *source, GAsyncResult *result,
+                                  gpointer user_data);
+
+static void event_watch_schedule_read(struct i3_ipc_event_watch *watch)
+{
+    if (g_atomic_int_get(&watch->stopping)) return;
+    event_watch_ref(watch);
+    i3_ipc_read_message_async(g_io_stream_get_input_stream(watch->connection),
+        G_PRIORITY_DEFAULT, watch->cancellable, event_watch_read_done, watch);
+}
+
+static void event_watch_read_done(GObject *source, GAsyncResult *result,
+                                  gpointer user_data)
+{
+    struct i3_ipc_event_watch *watch = user_data;
+    GError *error = NULL;
+    struct i3_ipc_message *message = i3_ipc_read_message_finish(
+        G_INPUT_STREAM(source), result, &error);
+    if (g_atomic_int_get(&watch->stopping)) {
+        if (message) i3_ipc_message_free(message);
+        g_clear_error(&error);
+        event_watch_unref(watch);
+        return;
+    }
+    if (!message) {
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
+            watch->error_callback)
+            watch->error_callback(error, watch->user_data);
+        g_clear_error(&error);
+        g_atomic_int_set(&watch->stopping, TRUE);
+        event_watch_unref(watch);
+        return;
+    }
+    if (!i3_ipc_message_is_event(message)) {
+        GError *protocol_error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+            "non-event message received on i3 event stream");
+        if (watch->error_callback) watch->error_callback(protocol_error, watch->user_data);
+        g_error_free(protocol_error);
+        i3_ipc_message_free(message);
+        g_atomic_int_set(&watch->stopping, TRUE);
+        event_watch_unref(watch);
+        return;
+    }
+    if (watch->event_callback) watch->event_callback(message, watch->user_data);
+    i3_ipc_message_free(message);
+    if (!g_atomic_int_get(&watch->stopping)) event_watch_schedule_read(watch);
+    event_watch_unref(watch);
+}
+
+struct i3_ipc_event_watch *i3_ipc_event_watch_start(
+    GIOStream *event_connection, i3_ipc_event_callback event_callback,
+    i3_ipc_event_error_callback error_callback, gpointer user_data)
+{
+    g_return_val_if_fail(G_IS_IO_STREAM(event_connection), NULL);
+    struct i3_ipc_event_watch *watch = g_try_malloc0(sizeof(*watch));
+    if (!watch) return NULL;
+    watch->references = 1;
+    watch->connection = g_object_ref(event_connection);
+    watch->cancellable = g_cancellable_new();
+    watch->event_callback = event_callback;
+    watch->error_callback = error_callback;
+    watch->user_data = user_data;
+    event_watch_schedule_read(watch);
+    return watch;
+}
+
+void i3_ipc_event_watch_stop(struct i3_ipc_event_watch *watch)
+{
+    if (!watch) return;
+    if (g_atomic_int_compare_and_exchange(&watch->stopping, FALSE, TRUE))
+        g_cancellable_cancel(watch->cancellable);
+}
+
+void i3_ipc_event_watch_free(struct i3_ipc_event_watch *watch)
+{
+    if (!watch) return;
+    i3_ipc_event_watch_stop(watch);
+    event_watch_unref(watch);
+}
+
 gboolean i3_ipc_message_is_event(const struct i3_ipc_message *message)
 {
     return message && (message->message_type & I3_IPC_EVENT_MASK) != 0;
