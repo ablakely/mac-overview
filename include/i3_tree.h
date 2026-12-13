@@ -7,6 +7,14 @@
 #define I3_TREE_MAX_NODES 100000U
 #define I3_TREE_MAX_DEPTH 128U
 
+struct i3_rect {
+    gint64 x;
+    gint64 y;
+    gint64 width;
+    gint64 height;
+    gboolean valid;
+};
+
 struct i3_tree_node {
     gint64 id;
     gchar *type;
@@ -14,6 +22,9 @@ struct i3_tree_node {
     gchar *layout;
     gboolean focused;
     gboolean visible;
+    gboolean has_percent;
+    gdouble percent;
+    struct i3_rect rect;
     GPtrArray *nodes;
     GPtrArray *floating_nodes;
 };
