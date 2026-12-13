@@ -14,6 +14,7 @@ struct app_state {
     struct i3_workspace_session *session;
     struct i3_tree_node *tree;
     gboolean closed;
+    gboolean close_pending;
 };
 
 struct workspace_view {
@@ -24,6 +25,7 @@ struct workspace_view {
 struct move_context {
     GtkWindow *window;
     gchar *target_name;
+    gboolean close_on_success;
 };
 
 struct node_focus_data {
@@ -46,6 +48,22 @@ static void move_window_clicked(GtkButton *button, gpointer user_data);
 static void set_status(struct app_state *state, const gchar *message)
 {
     gtk_label_set_text(GTK_LABEL(state->status), message);
+}
+
+static gboolean close_overview_idle(gpointer user_data)
+{
+    gtk_window_close(GTK_WINDOW(user_data));
+    return G_SOURCE_REMOVE;
+}
+
+static void close_overview_after_reply(GtkWindow *window)
+{
+    struct app_state *state = g_object_get_data(G_OBJECT(window),
+                                                "macoverview-state");
+    if (!state || state->closed || state->close_pending) return;
+    state->close_pending = TRUE;
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, close_overview_idle,
+                    g_object_ref(window), g_object_unref);
 }
 
 static void clear_workspace_list(struct app_state *state)
@@ -349,6 +367,7 @@ static void node_focus_done(gboolean success, const GError *error,
             gchar *message = g_strdup_printf("Focused %s", context->target_name);
             set_status(state, message ? message : "Window focused");
             g_free(message);
+            close_overview_after_reply(context->window);
         } else {
             set_status(state, error ? error->message : "i3 rejected window focus");
         }
@@ -648,6 +667,8 @@ static void workspace_action_done(gboolean success, const GError *error,
                                               context->target_name);
             set_status(state, message ? message : "Workspace updated");
             g_free(message);
+            if (context->close_on_success)
+                close_overview_after_reply(context->window);
         } else {
             set_status(state, error ? error->message :
                        "i3 rejected the workspace operation");
@@ -683,7 +704,9 @@ static void workspace_action_clicked(GtkButton *button, gpointer user_data)
         set_status(state, "Not enough memory to copy the workspace name.");
         return;
     }
-    if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "rename-current")))
+    context->close_on_success = !GPOINTER_TO_INT(
+        g_object_get_data(G_OBJECT(button), "rename-current"));
+    if (!context->close_on_success)
         i3_workspace_session_rename_current_async(state->session,
             context->target_name, workspace_action_done, context);
     else
@@ -703,6 +726,7 @@ static void workspace_focus_done(gboolean success, const GError *error,
                                               context->workspace_name);
             set_status(state, message ? message : "Workspace switched");
             g_free(message);
+            close_overview_after_reply(context->window);
         } else {
             set_status(state, error ? error->message :
                        "i3 rejected the workspace change");
