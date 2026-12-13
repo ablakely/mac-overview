@@ -543,7 +543,8 @@ struct session_test_context {
     GBytes *write_buffer;
     guint accepted;
     guint events;
-    guint transient_errors;
+    guint subscription_denials;
+    guint disconnect_errors;
     guint timeout_source;
     GError *error;
 };
@@ -562,7 +563,7 @@ static void session_test_event(const struct i3_ipc_message *message, gpointer us
 {
     struct session_test_context *context = user_data;
     g_assert_true(i3_ipc_message_is_event(message));
-    if (++context->events == 2) {
+    if (++context->events == 3) {
         i3_ipc_event_session_stop(context->session);
         g_main_loop_quit(context->loop);
     }
@@ -572,7 +573,11 @@ static void session_test_error(const GError *error, gpointer user_data)
 {
     struct session_test_context *context = user_data;
     if (context->accepted == 1 && error->code == G_IO_ERROR_FAILED) {
-        context->transient_errors++;
+        context->subscription_denials++;
+        return;
+    }
+    if (context->accepted == 2) {
+        context->disconnect_errors++;
         return;
     }
     if (!context->error) context->error = g_error_copy(error);
@@ -599,7 +604,7 @@ static void session_server_write_done(GObject *source, GAsyncResult *result,
         return;
     }
     g_clear_pointer(&context->write_buffer, g_bytes_unref);
-    if (context->accepted == 1) {
+    if (context->accepted < 3) {
         g_io_stream_close(G_IO_STREAM(context->server), NULL, NULL);
         g_clear_object(&context->server);
         g_socket_listener_accept_async(context->listener, NULL,
@@ -635,13 +640,16 @@ static void session_server_request_read(GObject *source, GAsyncResult *result,
     if (context->accepted > 1) {
         GBytes *event1 = i3_ipc_encode_request(I3_IPC_EVENT_MASK,
                                                (const guint8 *)"{}", 2);
-        GBytes *event2 = i3_ipc_encode_request(I3_IPC_EVENT_MASK | 1U,
-                                               (const guint8 *)"{}", 2);
         bytes = g_bytes_get_data(event1, &length);
         g_byte_array_append(frames, bytes, (guint)length);
-        bytes = g_bytes_get_data(event2, &length);
-        g_byte_array_append(frames, bytes, (guint)length);
-        g_bytes_unref(event1); g_bytes_unref(event2);
+        g_bytes_unref(event1);
+        if (context->accepted > 2) {
+            GBytes *event2 = i3_ipc_encode_request(I3_IPC_EVENT_MASK | 1U,
+                                                   (const guint8 *)"{}", 2);
+            bytes = g_bytes_get_data(event2, &length);
+            g_byte_array_append(frames, bytes, (guint)length);
+            g_bytes_unref(event2);
+        }
     }
     context->write_buffer = g_byte_array_free_to_bytes(frames);
     gsize frame_bytes = 0;
@@ -691,9 +699,10 @@ static void test_event_session_reconnect(void)
     g_main_loop_run(context.loop);
     if (context.timeout_source) g_source_remove(context.timeout_source);
     g_assert_no_error(context.error);
-    g_assert_cmpuint(context.accepted, ==, 2);
-    g_assert_cmpuint(context.transient_errors, ==, 1);
-    g_assert_cmpuint(context.events, ==, 2);
+    g_assert_cmpuint(context.accepted, ==, 3);
+    g_assert_cmpuint(context.subscription_denials, ==, 1);
+    g_assert_cmpuint(context.disconnect_errors, ==, 1);
+    g_assert_cmpuint(context.events, ==, 3);
     i3_ipc_event_session_free(context.session);
     if (context.server) g_io_stream_close(G_IO_STREAM(context.server), NULL, NULL);
     g_clear_object(&context.server); g_object_unref(address); g_object_unref(listener);
