@@ -5,11 +5,19 @@ glib_dep = dependency('glib-2.0')
 gio_dep = dependency('gio-2.0')
 gio_unix_dep = dependency('gio-unix-2.0')
 json_dep = dependency('json-glib-1.0')
+x11_dep = dependency('x11', required: false)
+xcomposite_dep = dependency('xcomposite', required: false)
+xdamage_dep = dependency('xdamage', required: false)
 
 inc = include_directories('include')
 ipc = static_library('mac-overview-ipc', ['src/i3_ipc.c', 'src/i3_ipc_async.c', 'src/i3_ipc_events.c', 'src/i3_tree.c', 'src/i3_workspaces.c', 'src/i3_session.c', 'src/i3_layout.c', 'src/i3_search.c'], include_directories: inc, dependencies: [glib_dep, gio_dep, gio_unix_dep, json_dep])
 preview_cache = static_library('mac-overview-preview-cache', 'src/preview_cache.c',
   include_directories: inc, dependencies: glib_dep)
+if x11_dep.found() and xcomposite_dep.found() and xdamage_dep.found()
+  preview_x11 = static_library('mac-overview-preview-x11', 'src/preview_x11.c',
+    include_directories: inc,
+    dependencies: [glib_dep, x11_dep, xcomposite_dep, xdamage_dep])
+endif
 overview = executable('mac-overview', 'src/main.c', install: true,
   include_directories: inc, link_with: ipc,
   dependencies: [gtk_dep, gio_dep, gio_unix_dep, json_dep])
