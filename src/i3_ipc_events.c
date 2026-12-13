@@ -31,6 +31,7 @@ struct i3_ipc_event_session {
     i3_ipc_event_callback event_callback;
     i3_ipc_event_error_callback error_callback;
     gpointer user_data;
+    GDestroyNotify user_data_destroy;
 };
 
 static struct i3_ipc_event_watch *event_watch_ref(struct i3_ipc_event_watch *watch)
@@ -244,6 +245,11 @@ static void close_stream_done(GObject *source, GAsyncResult *result, gpointer us
 
 static void event_session_disconnect(struct i3_ipc_event_session *session)
 {
+    if (session->ready) {
+        session->ready = FALSE;
+        if (session->state_callback && !g_atomic_int_get(&session->stopped))
+            session->state_callback(I3_IPC_EVENT_SESSION_OFFLINE, session->user_data);
+    }
     if (session->watch) {
         struct i3_ipc_event_watch *watch = session->watch;
         session->watch = NULL;
@@ -332,6 +338,9 @@ static void event_session_subscribed(GObject *source, GAsyncResult *result,
         event_session_schedule_retry(session);
     } else {
         session->retry_index = 0;
+        session->ready = TRUE;
+        if (session->state_callback)
+            session->state_callback(I3_IPC_EVENT_SESSION_READY, session->user_data);
     }
     event_session_unref(session);
 }
@@ -387,6 +396,15 @@ struct i3_ipc_event_session *i3_ipc_event_session_start(
     const gchar *socket_path, i3_ipc_event_callback event_callback,
     i3_ipc_event_error_callback error_callback, gpointer user_data)
 {
+    return i3_ipc_event_session_start_full(socket_path, event_callback,
+        error_callback, NULL, user_data);
+}
+
+struct i3_ipc_event_session *i3_ipc_event_session_start_full(
+    const gchar *socket_path, i3_ipc_event_callback event_callback,
+    i3_ipc_event_error_callback error_callback,
+    i3_ipc_event_session_state_callback state_callback, gpointer user_data)
+{
     if (!socket_path || !socket_path[0] ||
         strlen(socket_path) >= sizeof(((struct sockaddr_un *)0)->sun_path))
         return NULL;
@@ -397,6 +415,7 @@ struct i3_ipc_event_session *i3_ipc_event_session_start(
     session->context = g_main_context_ref_thread_default();
     session->event_callback = event_callback;
     session->error_callback = error_callback;
+    session->state_callback = state_callback;
     session->user_data = user_data;
     event_session_connect(session);
     return session;
