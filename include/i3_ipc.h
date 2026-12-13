@@ -96,7 +96,18 @@ typedef void (*i3_ipc_event_error_callback)(const GError *error,
 struct i3_ipc_event_watch *i3_ipc_event_watch_start(
     GIOStream *event_connection, i3_ipc_event_callback event_callback,
     i3_ipc_event_error_callback error_callback, gpointer user_data);
+struct i3_ipc_event_watch *i3_ipc_event_watch_start_full(
+    GIOStream *event_connection, i3_ipc_event_callback event_callback,
+    i3_ipc_event_error_callback error_callback, gpointer user_data,
+    GDestroyNotify user_data_destroy);
 void i3_ipc_event_watch_stop(struct i3_ipc_event_watch *watch);
 void i3_ipc_event_watch_free(struct i3_ipc_event_watch *watch);
+
+struct i3_ipc_event_session;
+struct i3_ipc_event_session *i3_ipc_event_session_start(
+    const gchar *socket_path, i3_ipc_event_callback event_callback,
+    i3_ipc_event_error_callback error_callback, gpointer user_data);
+void i3_ipc_event_session_stop(struct i3_ipc_event_session *session);
+void i3_ipc_event_session_free(struct i3_ipc_event_session *session);
 
 #endif
