@@ -43,6 +43,7 @@ Chosen project license: MIT, matching the MacControl owner's existing macfand li
 ### 2. Safe navigation and actions
 
 - [x] Show workspaces and current visibility from coordinated i3 state.
+- [x] Search/filter workspace names and window titles with bounded case-folded text.
 - [x] Render layout-only workspace miniatures from i3 geometry without taking window pixels.
 - [x] Add keyboard/pointer row activation to focus an existing workspace using validated RUN_COMMAND; quote names safely and surface command failures.
 - [x] Rebuild state from i3 events and after event-socket recovery instead of optimistically changing the model.
