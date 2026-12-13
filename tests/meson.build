@@ -8,3 +8,8 @@ tree_test = executable('test-i3-tree', 'test_i3_tree.c',
   include_directories: inc, link_with: ipc,
   dependencies: [glib_dep, json_dep])
 test('i3 tree parsing', tree_test)
+
+workspaces_test = executable('test-i3-workspaces', 'test_i3_workspaces.c',
+  include_directories: inc, link_with: ipc,
+  dependencies: [glib_dep, json_dep])
+test('i3 workspaces parsing', workspaces_test)
