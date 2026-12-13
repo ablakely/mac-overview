@@ -3,6 +3,7 @@
 #include "i3_session.h"
 
 struct app_state {
+    GtkWindow *window;
     GtkWidget *status;
     GtkWidget *workspace_list;
     struct i3_workspace_session *session;
@@ -10,7 +11,7 @@ struct app_state {
 };
 
 struct focus_context {
-    struct app_state *state;
+    GtkWindow *window;
     gchar *workspace_name;
 };
 
@@ -87,18 +88,21 @@ static void workspace_focus_done(gboolean success, const GError *error,
                                  gpointer user_data)
 {
     struct focus_context *context = user_data;
-    if (!context->state->closed) {
+    struct app_state *state = g_object_get_data(G_OBJECT(context->window),
+                                                "macoverview-state");
+    if (state && !state->closed) {
         if (success) {
             gchar *message = g_strdup_printf("Switched to %s",
                                               context->workspace_name);
-            set_status(context->state, message ? message : "Workspace switched");
+            set_status(state, message ? message : "Workspace switched");
             g_free(message);
         } else {
-            set_status(context->state, error ? error->message :
+            set_status(state, error ? error->message :
                        "i3 rejected the workspace change");
         }
     }
     g_free(context->workspace_name);
+    g_object_unref(context->window);
     g_free(context);
 }
 
@@ -114,9 +118,10 @@ static void workspace_row_activated(GtkListBox *list, GtkListBoxRow *row,
         set_status(state, "Not enough memory to request workspace focus.");
         return;
     }
-    context->state = state;
+    context->window = g_object_ref(state->window);
     context->workspace_name = g_strdup(name);
     if (!context->workspace_name) {
+        g_object_unref(context->window);
         g_free(context);
         set_status(state, "Not enough memory to copy workspace name.");
         return;
@@ -194,6 +199,7 @@ static void activate(GtkApplication *application, gpointer user_data)
     gtk_window_set_default_size(GTK_WINDOW(window), 680, 520);
 
     struct app_state *state = g_new0(struct app_state, 1);
+    state->window = GTK_WINDOW(window);
     g_object_set_data_full(G_OBJECT(window), "macoverview-state", state, g_free);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_set_margin_start(box, 18);
