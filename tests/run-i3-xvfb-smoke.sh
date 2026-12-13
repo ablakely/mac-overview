@@ -22,10 +22,13 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/mac-overview-i3-smoke.XXXXXX")
 xvfb_pid=
 i3_pid=
 app_pid=
+clipboard_pid=
 cleanup() {
+    [ -z "$clipboard_pid" ] || kill "$clipboard_pid" 2>/dev/null || true
     [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
     [ -z "$i3_pid" ] || kill "$i3_pid" 2>/dev/null || true
     [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
+    [ -z "$clipboard_pid" ] || wait "$clipboard_pid" 2>/dev/null || true
     [ -z "$app_pid" ] || wait "$app_pid" 2>/dev/null || true
     [ -z "$i3_pid" ] || wait "$i3_pid" 2>/dev/null || true
     [ -z "$xvfb_pid" ] || wait "$xvfb_pid" 2>/dev/null || true
@@ -157,6 +160,7 @@ sys.exit(0 if found else 1)
         fi
         kill "$clipboard_pid" 2>/dev/null || true
         wait "$clipboard_pid" 2>/dev/null || true
+        clipboard_pid=
         echo "oversized workspace rejection left MacOverview open"
     else
         echo "xclip unavailable; skipped oversized-command rejection input check"
