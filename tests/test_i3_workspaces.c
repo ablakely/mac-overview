@@ -43,6 +43,8 @@ static void test_invalid_responses(void)
     assert_invalid("[{\"id\":1}]");
     assert_invalid("[{\"id\":1,\"num\":1,\"name\":\"1\",\"visible\":1,\"focused\":false,\"output\":\"eDP-1\"}]");
     assert_invalid("[{\"id\":1,\"num\":1,\"name\":\"1\",\"visible\":false,\"focused\":false,\"urgent\":\"yes\",\"output\":\"eDP-1\"}]");
+    assert_invalid("[{\"id\":0,\"num\":1,\"name\":\"1\",\"visible\":false,\"focused\":false,\"output\":\"eDP-1\"}]");
+    assert_invalid("[{\"id\":1,\"num\":-2,\"name\":\"1\",\"visible\":false,\"focused\":false,\"output\":\"eDP-1\"}]");
 }
 
 static void test_size_bound(void)
