@@ -1,0 +1,36 @@
+# MacOverview
+
+MacOverview is a planned, optional Linux desktop application inspired by Mission Control and Spaces. Its first target is i3 under Xorg, with native Linux integration and compatibility with Picom. It does not replace the window manager or compositor and does not require Apple hardware or a custom kernel.
+
+## Project status
+
+This repository was empty at bootstrap. The initial commit adds project instructions, a roadmap, a GTK application shell, and synthetic tests for i3 IPC framing. It does **not** implement workspace overview, previews, window movement, gestures, or animation. Those remain roadmap items.
+
+## Design boundaries
+
+- Run as the logged-in user; never require root.
+- Treat i3 IPC as the source of workspace and tiling state.
+- Preserve existing i3 layouts and surface failed i3 commands.
+- Use XComposite/XDamage only as optional preview providers; cooperate with Picom and never map hidden windows to capture them.
+- Hidden-workspace previews are cached snapshots or placeholders, not live windows.
+- Touchégg may trigger overview actions; smooth finger-follow transitions need another qualified input provider.
+- Never require or wake a discrete GPU. Measure performance on the active rendering adapter.
+- Keep idle CPU use low and support cancellation and reduced motion.
+
+See [ROADMAP.md](ROADMAP.md) for staged implementation and qualification criteria.
+
+## Build and test
+
+Dependencies: C compiler, Meson, Ninja, GTK 4, and GLib development files.
+
+```sh
+meson setup build
+meson compile -C build
+meson test -C build
+```
+
+Tests use synthetic protocol bytes and do not connect to the user's i3 session or capture desktop windows.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
