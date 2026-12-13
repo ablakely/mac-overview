@@ -42,10 +42,12 @@ Chosen project license: MIT, matching the MacControl owner's existing macfand li
 
 ### 2. Safe navigation and actions
 
-- Show workspaces and current visibility from i3 state.
-- Add keyboard selection, focus, workspace creation/rename, and window movement through validated RUN_COMMAND.
-- Surface command failures; rebuild state from i3 rather than optimistically changing the model.
-- Add integration tests against a controlled i3 session only after synthetic IPC coverage is complete.
+- [x] Show workspaces and current visibility from coordinated i3 state.
+- [x] Add keyboard/pointer row activation to focus an existing workspace using validated RUN_COMMAND; quote names safely and surface command failures.
+- [x] Rebuild state from i3 events and after event-socket recovery instead of optimistically changing the model.
+- [ ] Add workspace creation/rename and window movement through separately validated operations.
+- [x] Cover initial snapshot, event invalidation, reconnect resynchronization, quoted command payloads, and command rejection with synthetic IPC fixtures.
+- Add integration tests against a controlled i3 session only after synthetic IPC coverage is complete and separately authorized.
 
 ### 3. Preview provider
 
