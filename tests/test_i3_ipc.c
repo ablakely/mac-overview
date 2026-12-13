@@ -270,6 +270,14 @@ static void connect_client_done(GObject *source, GAsyncResult *result, gpointer 
     connect_test_maybe_quit(context);
 }
 
+static void connect_expected_error_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    (void)source;
+    struct connect_test_context *context = user_data;
+    context->client = i3_ipc_connect_unix_finish(result, &context->error);
+    g_main_loop_quit(context->loop);
+}
+
 static void accept_client_done(GObject *source, GAsyncResult *result, gpointer user_data)
 {
     struct connect_test_context *context = user_data;
@@ -300,8 +308,18 @@ static void test_async_unix_connect(void)
     g_io_stream_close(G_IO_STREAM(context.client), NULL, NULL);
     g_io_stream_close(G_IO_STREAM(context.accepted), NULL, NULL);
     g_object_unref(context.client); g_object_unref(context.accepted);
-    g_object_unref(address); g_object_unref(listener); g_main_loop_unref(context.loop);
-    g_unlink(path); g_rmdir(directory); g_free(path); g_free(directory);
+    g_object_unref(address); g_object_unref(listener);
+    g_unlink(path);
+    i3_ipc_connect_unix_async(path, NULL, connect_expected_error_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_null(context.client); g_assert_nonnull(context.error); g_clear_error(&context.error);
+    gchar *too_long = g_strnfill(sizeof(((struct sockaddr_un *)0)->sun_path), 'x');
+    i3_ipc_connect_unix_async(too_long, NULL, connect_expected_error_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_null(context.client); g_assert_error(context.error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
+    g_clear_error(&context.error); g_free(too_long);
+    g_main_loop_unref(context.loop);
+    g_rmdir(directory); g_free(path); g_free(directory);
 }
 
 int main(int argc, char **argv)
