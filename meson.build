@@ -21,5 +21,7 @@ endif
 overview = executable('mac-overview', 'src/main.c', install: true,
   include_directories: inc, link_with: ipc,
   dependencies: [gtk_dep, gio_dep, gio_unix_dep, json_dep])
+install_data('data/org.maccontrol.MacOverview.desktop',
+  install_dir: join_paths(get_option('datadir'), 'applications'))
 
 subdir('tests')
