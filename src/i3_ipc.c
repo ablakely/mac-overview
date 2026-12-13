@@ -4,10 +4,9 @@
 
 static uint32_t read_le32(const uint8_t *bytes)
 {
-    return (uint32_t)bytes[0] |
-           (uint32_t)bytes[1] << 8 |
-           (uint32_t)bytes[2] << 16 |
-           (uint32_t)bytes[3] << 24;
+    uint32_t value;
+    memcpy(&value, bytes, sizeof(value));
+    return value;
 }
 
 int i3_ipc_decode_header(const uint8_t *bytes, size_t length,
@@ -50,4 +49,20 @@ int i3_ipc_decode_frame(const uint8_t *bytes, size_t length,
     frame->payload = bytes + I3_IPC_HEADER_SIZE;
     frame->frame_length = frame_length;
     return 1;
+}
+
+GBytes *i3_ipc_encode_request(uint32_t message_type,
+                              const uint8_t *payload, size_t payload_length)
+{
+    if (payload_length > I3_IPC_MAX_PAYLOAD ||
+        (payload_length > 0 && !payload)) return NULL;
+    size_t frame_length = I3_IPC_HEADER_SIZE + payload_length;
+    uint8_t *frame = g_try_malloc(frame_length);
+    if (!frame) return NULL;
+    memcpy(frame, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
+    uint32_t size_field = (uint32_t)payload_length;
+    memcpy(frame + I3_IPC_MAGIC_SIZE, &size_field, sizeof(size_field));
+    memcpy(frame + I3_IPC_MAGIC_SIZE + sizeof(size_field), &message_type, sizeof(message_type));
+    if (payload_length) memcpy(frame + I3_IPC_HEADER_SIZE, payload, payload_length);
+    return g_bytes_new_take(frame, frame_length);
 }
