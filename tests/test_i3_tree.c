@@ -64,6 +64,9 @@ static void test_invalid_geometry(void)
     const gchar *bad_rect = "{\"id\":1,\"type\":\"root\",\"rect\":{\"x\":0,\"y\":0,\"width\":-1,\"height\":2}}";
     g_assert_null(i3_tree_parse((const guint8 *)bad_rect, strlen(bad_rect), &error));
     g_assert_nonnull(error); g_clear_error(&error);
+    const gchar *bad_id = "{\"id\":0,\"type\":\"root\"}";
+    g_assert_null(i3_tree_parse((const guint8 *)bad_id, strlen(bad_id), &error));
+    g_assert_nonnull(error); g_clear_error(&error);
 }
 
 static void test_size_bound(void)
