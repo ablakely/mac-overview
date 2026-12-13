@@ -2,6 +2,7 @@
 #define MAC_OVERVIEW_I3_IPC_H
 
 #include <glib.h>
+#include <gio/gio.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -48,5 +49,18 @@ gboolean i3_ipc_stream_feed(struct i3_ipc_stream *stream,
 int i3_ipc_stream_next(struct i3_ipc_stream *stream,
                        struct i3_ipc_message **message, GError **error);
 void i3_ipc_message_free(struct i3_ipc_message *message);
+
+void i3_ipc_read_message_async(GInputStream *input, int priority,
+                              GCancellable *cancellable,
+                              GAsyncReadyCallback callback, gpointer user_data);
+struct i3_ipc_message *i3_ipc_read_message_finish(GInputStream *input,
+                                                 GAsyncResult *result,
+                                                 GError **error);
+void i3_ipc_write_request_async(GOutputStream *output, uint32_t message_type,
+                                const uint8_t *payload, size_t payload_length,
+                                int priority, GCancellable *cancellable,
+                                GAsyncReadyCallback callback, gpointer user_data);
+gboolean i3_ipc_write_request_finish(GOutputStream *output,
+                                    GAsyncResult *result, GError **error);
 
 #endif
