@@ -38,8 +38,8 @@ Forty-eight synthetic cases across eight Meson test executables pass in normal b
 - [x] Bound payload bytes, nesting depth, and parsed node count; add synthetic nested-layout and malformed-input tests.
 - [x] Implement bounded GET_WORKSPACES parsing with validated IDs, logical numbers (including named workspace `-1`), names, output association, visibility, and focus fields.
 - Preserve the hierarchy and runtime IDs.
-- Maintain separate request and event sockets; handle events arriving around replies.
-- Resynchronize after reconnect and i3 restart.
+- [x] Maintain separate request and event sockets; handle events arriving around replies.
+- [x] Resynchronize after reconnect and i3 restart.
 - Add synthetic fixtures for split/tabbed/stacked layouts, floating windows, scratchpad, multiple outputs, invalid JSON, truncated replies, and reordered events.
 
 ### 2. Safe navigation and actions
@@ -84,7 +84,8 @@ Forty-eight synthetic cases across eight Meson test executables pass in normal b
 
 - [x] Add initial Arch VCS PKGBUILD and native desktop entry using standard /usr paths.
 - [x] Build with makepkg against a local Git source mirror; inspect package metadata and staged executable, desktop entry, and license paths.
-- [ ] Validate makepkg source retrieval from the public URL, upgrade preservation, and clean uninstall without installing on a production host.
+- [x] Validate makepkg source retrieval from the public URL; all eight Meson tests pass and package metadata/archive contents were inspected without installation.
+- [ ] Validate upgrade preservation and clean uninstall in a disposable package root without installing on a production host.
 - [x] Keep Xorg/i3 as optional runtime integration; do not require Apple hardware or a custom kernel.
 - [x] Keep X11, XComposite, and XDamage development dependencies optional for the read-only probe.
 - mac-applet may expose preferences later, but MacOverview remains independently usable.
