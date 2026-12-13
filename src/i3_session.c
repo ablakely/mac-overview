@@ -1,8 +1,11 @@
 #include "i3_session.h"
 
+#include <json-glib/json-glib.h>
 #include <string.h>
 
 #define SNAPSHOT_COALESCE_MS 50U
+#define I3_COMMAND_MAX_BYTES 4096U
+#define I3_COMMAND_REPLY_MAX_BYTES (64U * 1024U)
 
 struct i3_workspace_session {
     gint references;
@@ -32,6 +35,38 @@ struct snapshot_task {
     struct i3_tree_node *tree;
     GPtrArray *workspaces;
 };
+
+struct command_task {
+    struct i3_workspace_session *session;
+    i3_workspace_command_callback callback;
+    gpointer user_data;
+};
+
+static GBytes *encode_workspace_focus(const gchar *name, GError **error)
+{
+    if (!name || !name[0] || strlen(name) > I3_COMMAND_MAX_BYTES ||
+        !g_utf8_validate(name, -1, NULL)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "workspace name is empty, invalid UTF-8, or too long");
+        return NULL;
+    }
+    GString *command = g_string_sized_new(strlen(name) + 16U);
+    g_string_append(command, "workspace \"");
+    for (const guchar *p = (const guchar *)name; *p; p++) {
+        if (*p < 0x20U || *p == 0x7fU) {
+            g_string_free(command, TRUE);
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                                "workspace name contains a control character");
+            return NULL;
+        }
+        if (*p == '\\' || *p == '"') g_string_append_c(command, '\\');
+        g_string_append_c(command, (gchar)*p);
+    }
+    g_string_append_c(command, '"');
+    gsize length = command->len;
+    gchar *data = g_string_free(command, FALSE);
+    return g_bytes_new_take(data, length);
+}
 
 static struct i3_workspace_session *session_ref(struct i3_workspace_session *s)
 {
@@ -282,6 +317,110 @@ static void event_received(const struct i3_ipc_message *message, gpointer user_d
 static void event_error(const GError *error, gpointer user_data)
 {
     report_error(user_data, error);
+}
+
+static gboolean command_reply_succeeded(const guint8 *json, gsize length,
+                                         GError **error)
+{
+    if (!json || length == 0 || length > I3_COMMAND_REPLY_MAX_BYTES) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "i3 command reply is empty or oversized");
+        return FALSE;
+    }
+    JsonParser *parser = json_parser_new();
+    GError *parse_error = NULL;
+    if (!json_parser_load_from_data(parser, (const gchar *)json, (gssize)length,
+                                    &parse_error)) {
+        g_propagate_prefixed_error(error, parse_error,
+                                   "invalid i3 command reply: ");
+        g_object_unref(parser);
+        return FALSE;
+    }
+    JsonNode *root = json_parser_get_root(parser);
+    gboolean success = FALSE;
+    if (JSON_NODE_HOLDS_ARRAY(root) &&
+        json_array_get_length(json_node_get_array(root)) == 1U) {
+        JsonNode *entry = json_array_get_element(json_node_get_array(root), 0);
+        if (JSON_NODE_HOLDS_OBJECT(entry)) {
+            JsonObject *object = json_node_get_object(entry);
+            JsonNode *member = json_object_get_member(object, "success");
+            if (member && JSON_NODE_HOLDS_VALUE(member) &&
+                json_node_get_value_type(member) == G_TYPE_BOOLEAN)
+                success = json_node_get_boolean(member);
+            if (!success) {
+                JsonNode *message = json_object_get_member(object, "error");
+                if (message && JSON_NODE_HOLDS_VALUE(message) &&
+                    json_node_get_value_type(message) == G_TYPE_STRING)
+                    g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "i3 rejected workspace focus: %s",
+                                json_node_get_string(message));
+            }
+        }
+    }
+    if (!success && (!error || !*error))
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "i3 command reply has no single successful result");
+    g_object_unref(parser);
+    return success;
+}
+
+static void focus_query_done(GObject *source, GAsyncResult *result,
+                             gpointer user_data)
+{
+    struct command_task *task = user_data;
+    GError *error = NULL;
+    struct i3_ipc_message *reply = i3_ipc_query_finish(G_IO_STREAM(source),
+                                                       result, &error);
+    gboolean success = FALSE;
+    if (reply) {
+        gsize length = 0;
+        const guint8 *data = g_bytes_get_data(reply->payload, &length);
+        success = command_reply_succeeded(data, length, &error);
+        i3_ipc_message_free(reply);
+    }
+    if (task->callback)
+        task->callback(success, error, task->user_data);
+    if (error) {
+        report_error(task->session, error);
+        g_error_free(error);
+    }
+    session_unref(task->session);
+    g_free(task);
+}
+
+void i3_workspace_session_focus_async(struct i3_workspace_session *s,
+    const gchar *workspace_name, i3_workspace_command_callback callback,
+    gpointer user_data)
+{
+    if (!callback) return;
+    GError *error = NULL;
+    if (!s || g_atomic_int_get(&s->stopped) || !s->event_ready || !s->control) {
+        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED,
+                            "i3 workspace session is not online");
+    }
+    GBytes *command = error ? NULL : encode_workspace_focus(workspace_name, &error);
+    if (!command) {
+        callback(FALSE, error, user_data);
+        g_clear_error(&error);
+        return;
+    }
+    struct command_task *task = g_try_malloc0(sizeof(*task));
+    if (!task) {
+        g_bytes_unref(command);
+        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                            "unable to allocate i3 command state");
+        callback(FALSE, error, user_data);
+        g_clear_error(&error);
+        return;
+    }
+    task->session = session_ref(s);
+    task->callback = callback;
+    task->user_data = user_data;
+    gsize length = 0;
+    const guint8 *data = g_bytes_get_data(command, &length);
+    i3_ipc_query_async(s->control, I3_IPC_RUN_COMMAND, data, length,
+        s->control_cancel, focus_query_done, task);
+    g_bytes_unref(command);
 }
 
 struct i3_workspace_session *i3_workspace_session_start(
