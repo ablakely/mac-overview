@@ -1,0 +1,179 @@
+#include "i3_session.h"
+
+#include <glib/gstdio.h>
+#include <string.h>
+#include <sys/un.h>
+
+struct fixture {
+    GSocketListener *listener;
+    GMutex lock;
+    gchar *path;
+    GError *server_error;
+};
+
+struct client_result {
+    GMainLoop *loop;
+    struct i3_workspace_session *session;
+    guint snapshots;
+    guint online;
+    guint offline;
+    guint timeout_source;
+    GError *error;
+};
+
+static gboolean read_request(GIOStream *stream, guint32 *type, GError **error)
+{
+    guint8 header[I3_IPC_HEADER_SIZE];
+    gsize n = 0;
+    if (!g_input_stream_read_all(g_io_stream_get_input_stream(stream), header,
+            sizeof(header), &n, NULL, error) || n != sizeof(header)) return FALSE;
+    guint32 length = 0;
+    if (i3_ipc_decode_header(header, sizeof(header), type, &length) != 1) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "invalid coordinator test request");
+        return FALSE;
+    }
+    if (length > 65536U) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "oversized coordinator test request");
+        return FALSE;
+    }
+    guint8 *payload = g_malloc(length ? length : 1U);
+    gboolean ok = g_input_stream_read_all(g_io_stream_get_input_stream(stream),
+        payload, length, &n, NULL, error) && n == length;
+    g_free(payload);
+    return ok;
+}
+
+static gboolean write_reply(GIOStream *stream, guint32 type, const gchar *json,
+                            GError **error)
+{
+    GBytes *frame = i3_ipc_encode_request(type, (const guint8 *)json,
+                                           strlen(json));
+    if (!frame) return FALSE;
+    gsize length = 0;
+    gconstpointer bytes = g_bytes_get_data(frame, &length);
+    gsize written = 0;
+    gboolean ok = g_output_stream_write_all(g_io_stream_get_output_stream(stream),
+        bytes, length, &written, NULL, error) && written == length;
+    g_bytes_unref(frame);
+    return ok;
+}
+
+static gpointer fixture_server(gpointer data)
+{
+    struct fixture *fixture = data;
+    GError *error = NULL;
+    GSocketConnection *events = g_socket_listener_accept(fixture->listener,
+        NULL, NULL, &error);
+    guint32 type = 0;
+    if (!events || !read_request(G_IO_STREAM(events), &type, &error) || type != I3_IPC_SUBSCRIBE ||
+        !write_reply(G_IO_STREAM(events), I3_IPC_SUBSCRIBE, "{\"success\":true}", &error))
+        goto done;
+    GSocketConnection *control = g_socket_listener_accept(fixture->listener,
+        NULL, NULL, &error);
+    if (!control || !read_request(G_IO_STREAM(control), &type, &error) || type != I3_IPC_GET_TREE ||
+        !write_reply(G_IO_STREAM(control), I3_IPC_GET_TREE,
+          "{\"id\":1,\"type\":\"root\",\"nodes\":[],\"floating_nodes\":[]}", &error) ||
+        !read_request(G_IO_STREAM(control), &type, &error) || type != I3_IPC_GET_WORKSPACES ||
+        !write_reply(G_IO_STREAM(control), I3_IPC_GET_WORKSPACES, "[]", &error)) {
+        g_clear_object(&control);
+        goto done;
+    }
+    g_io_stream_close(G_IO_STREAM(control), NULL, NULL);
+    g_object_unref(control);
+    guint8 byte;
+    g_input_stream_read(g_io_stream_get_input_stream(G_IO_STREAM(events)),
+                        &byte, 1, NULL, NULL);
+done:
+    if (events) {
+        g_io_stream_close(G_IO_STREAM(events), NULL, NULL);
+        g_object_unref(events);
+    }
+    if (error) {
+        g_mutex_lock(&fixture->lock);
+        fixture->server_error = error;
+        g_mutex_unlock(&fixture->lock);
+    }
+    return NULL;
+}
+
+static void snapshot_received(const struct i3_tree_node *tree,
+                             const GPtrArray *workspaces, gpointer data)
+{
+    struct client_result *result = data;
+    result->timeout_source = 0;
+    g_assert_cmpint(tree->id, ==, 1);
+    g_assert_cmpuint(workspaces->len, ==, 0);
+    result->snapshots++;
+    g_main_loop_quit(result->loop);
+}
+
+static void session_state(enum i3_workspace_session_state state, gpointer data)
+{
+    struct client_result *result = data;
+    if (state == I3_WORKSPACE_SESSION_ONLINE) result->online++;
+    else if (state == I3_WORKSPACE_SESSION_OFFLINE) result->offline++;
+}
+
+static void client_error(const GError *error, gpointer data)
+{
+    struct client_result *result = data;
+    if (!result->error) result->error = g_error_copy(error);
+    g_main_loop_quit(result->loop);
+}
+
+static gboolean timeout_client(gpointer data)
+{
+    struct client_result *result = data;
+    g_set_error_literal(&result->error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
+                        "coordinated snapshot timed out");
+    g_main_loop_quit(result->loop);
+    return G_SOURCE_REMOVE;
+}
+
+static void test_initial_coordinated_snapshot(void)
+{
+    struct fixture fixture = {0};
+    g_mutex_init(&fixture.lock);
+    GError *error = NULL;
+    gchar *directory = g_dir_make_tmp("mac-overview-snapshot-XXXXXX", &error);
+    g_assert_no_error(error);
+    fixture.path = g_build_filename(directory, "i3.sock", NULL);
+    fixture.listener = g_socket_listener_new();
+    GSocketAddress *address = g_unix_socket_address_new(fixture.path);
+    g_assert_true(g_socket_listener_add_address(fixture.listener, address,
+        G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_DEFAULT, NULL, NULL, &error));
+    g_assert_no_error(error);
+    GThread *server = g_thread_new("i3-fixture", fixture_server, &fixture);
+    struct client_result result = {0};
+    result.loop = g_main_loop_new(NULL, FALSE);
+    result.session = i3_workspace_session_start(fixture.path, snapshot_received,
+        client_error, session_state, &result);
+    g_assert_nonnull(result.session);
+    result.timeout_source = g_timeout_add_seconds(5, timeout_client, &result);
+    g_main_loop_run(result.loop);
+    if (result.timeout_source) g_source_remove(result.timeout_source);
+    i3_workspace_session_free(result.session);
+    g_assert_no_error(result.error);
+    g_thread_join(server);
+    g_assert_no_error(fixture.server_error);
+    g_assert_cmpuint(result.snapshots, ==, 1);
+    g_assert_cmpuint(result.online, ==, 1);
+    g_main_loop_unref(result.loop);
+    g_object_unref(address);
+    g_object_unref(fixture.listener);
+    g_mutex_clear(&fixture.lock);
+    g_unlink(fixture.path);
+    g_rmdir(directory);
+    g_free(fixture.path);
+    g_free(directory);
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/i3-session/initial-coordinated-snapshot",
+                    test_initial_coordinated_snapshot);
+    return g_test_run();
+}
