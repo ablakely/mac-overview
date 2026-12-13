@@ -132,6 +132,10 @@ GPtrArray *i3_workspaces_parse(const guint8 *json, gsize length, GError **error)
             i3_workspace_free(workspace);
             goto invalid;
         }
+        if (workspace->id <= 0 || workspace->number < -1) {
+            i3_workspace_free(workspace);
+            goto invalid;
+        }
         g_ptr_array_add(workspaces, workspace);
     }
     g_object_unref(parser);
