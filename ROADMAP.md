@@ -8,7 +8,7 @@ The first visible milestone is an overview of i3 workspaces and their tiling str
 
 ## Current state
 
-The repository has a GTK 4 shell, bounded i3 IPC request/event handling, separate event and request streams, reconnect/resynchronization, and bounded GET_TREE/GET_WORKSPACES parsers. The GTK interface lists workspaces, searches workspace names and window titles, renders layout-only miniatures, exposes keyboard-accessible Focus actions for up to 12 windows per workspace, switches workspaces, moves windows by selector or drag/drop, and creates or renames workspaces through validated i3 commands.
+The repository has a GTK 4 shell, bounded i3 IPC request/event handling, separate event and request streams, reconnect/resynchronization, and bounded GET_TREE/GET_WORKSPACES parsers. The GTK interface lists workspaces, searches workspace names and window titles, renders layout-only miniatures, exposes keyboard-accessible Focus actions for up to 12 windows per workspace, switches workspaces, moves an explicitly selected window by destination selector or drag/drop, and creates or renames workspaces through validated i3 commands. Move actions exclude MacOverview itself.
 
 The geometry model normalizes and clips i3 rectangles, preserves floating leaves, falls back to equal slots when geometry is missing, and caps rendered cells. The hit-test helper chooses overlapping floating leaves and rejects invalid coordinates. The memory-only preview cache marks snapshots live/cached/placeholder, rejects hidden-window captures, caps each snapshot at 16 MiB and the total cache at 64 MiB/256 entries, and invalidates stale pixels on resize or window-ID generation change. A read-only optional X11 probe detects Composite/Damage extension support and the per-screen compositor-selection owner. No XComposite capture path is connected, and no window pixels are captured.
 
@@ -50,17 +50,17 @@ Forty-eight synthetic cases across eight Meson test executables pass in normal b
 - [x] Add keyboard/pointer row activation to focus an existing workspace using validated RUN_COMMAND; quote names safely and surface command failures.
 - [x] Rebuild state from i3 events and after event-socket recovery instead of optimistically changing the model.
 - [x] Add a validated container-move API with bounded IDs, escaped workspace names, and surfaced command errors.
-- [x] Add a GTK destination selector and Move action for the focused container; reject same-workspace moves and surface i3 errors.
+- [x] Add a workspace destination selector with per-window Move actions using positive container IDs; reject stale and same-workspace moves and surface i3 errors. Exclude MacOverview itself so application focus cannot cause an accidental self-move.
 - [x] Add tested miniature-coordinate hit testing that selects the topmost floating leaf over tiled content; reject out-of-bounds and non-finite coordinates.
 - [x] Add GTK drag/drop from a miniature leaf to another workspace row, using bounded runtime node IDs and rejecting stale or same-workspace targets.
 - [x] Add validated workspace create/focus and current-workspace rename commands with escaped names and surfaced i3 errors.
 - [x] Add up to twelve keyboard-accessible Focus buttons per workspace using positive con_id commands.
 - [x] Add GTK name entry, Create, and Rename current actions backed by the async session API.
-- [x] Exercise workspace creation, current-workspace rename, pointer workspace selection, and per-window Focus with xdotool in disposable Xvfb+i3 against a synthetic Xlib client.
+- [x] Exercise workspace creation, current-workspace rename, pointer workspace selection, per-window Focus, and explicit-source Move with xdotool in disposable Xvfb+i3 against a synthetic Xlib client.
 - [ ] Exercise pointer/touchpad drag and drop, Move, command rejection, and keyboard navigation against a controlled i3/Xorg session.
 - [x] Add `tests/run-i3-xvfb-smoke.sh` and verify app startup/window registration against a disposable Xvfb+i3 instance; it does not exercise controls or the active desktop.
 - [x] Cover initial snapshot, event invalidation, reconnect resynchronization, quoted workspace commands, con_id focus and move commands, and command rejection with synthetic IPC fixtures.
-Synthetic IPC tests validate focus, move, create, and rename commands. Controlled GTK checks now cover create, rename, workspace selection, and Focus; Move and drag/drop interactions remain compile-tested only.
+Synthetic IPC tests validate focus, move, create, and rename commands. Controlled GTK checks cover create, rename, workspace selection, Focus, and Move of a selected synthetic Xlib client. Drag/drop remains compile-tested only.
 
 ### 3. Preview provider
 
