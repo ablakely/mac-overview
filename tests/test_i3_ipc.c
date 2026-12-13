@@ -1,7 +1,10 @@
 #include "i3_ipc.h"
 
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <string.h>
+#include <gio/gunixsocketaddress.h>
+#include <sys/un.h>
 
 static void write_native32(uint8_t *bytes, uint32_t value)
 {
@@ -246,6 +249,61 @@ static void test_async_io(void)
     g_clear_error(&context.error); g_object_unref(input); g_main_loop_unref(context.loop);
 }
 
+struct connect_test_context {
+    GMainLoop *loop;
+    GSocketConnection *client;
+    GSocketConnection *accepted;
+    GError *error;
+    guint completed;
+};
+
+static void connect_test_maybe_quit(struct connect_test_context *context)
+{
+    if (++context->completed == 2) g_main_loop_quit(context->loop);
+}
+
+static void connect_client_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    (void)source;
+    struct connect_test_context *context = user_data;
+    context->client = i3_ipc_connect_unix_finish(result, &context->error);
+    connect_test_maybe_quit(context);
+}
+
+static void accept_client_done(GObject *source, GAsyncResult *result, gpointer user_data)
+{
+    struct connect_test_context *context = user_data;
+    context->accepted = g_socket_listener_accept_finish(G_SOCKET_LISTENER(source), result,
+                                                         NULL, &context->error);
+    connect_test_maybe_quit(context);
+}
+
+static void test_async_unix_connect(void)
+{
+    GError *error = NULL;
+    gchar *directory = g_dir_make_tmp("mac-overview-ipc-XXXXXX", &error);
+    g_assert_no_error(error); g_assert_nonnull(directory);
+    gchar *path = g_build_filename(directory, "i3.sock", NULL);
+    GSocketListener *listener = g_socket_listener_new();
+    GSocketAddress *address = g_unix_socket_address_new(path);
+    gboolean listening = g_socket_listener_add_address(listener, address, G_SOCKET_TYPE_STREAM,
+        G_SOCKET_PROTOCOL_DEFAULT, NULL, NULL, &error);
+    g_assert_no_error(error); g_assert_true(listening);
+    struct connect_test_context context = {0};
+    context.loop = g_main_loop_new(NULL, FALSE);
+    g_socket_listener_accept_async(listener, NULL, accept_client_done, &context);
+    i3_ipc_connect_unix_async(path, NULL, connect_client_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_no_error(context.error);
+    g_assert_nonnull(context.client); g_assert_nonnull(context.accepted);
+
+    g_io_stream_close(G_IO_STREAM(context.client), NULL, NULL);
+    g_io_stream_close(G_IO_STREAM(context.accepted), NULL, NULL);
+    g_object_unref(context.client); g_object_unref(context.accepted);
+    g_object_unref(address); g_object_unref(listener); g_main_loop_unref(context.loop);
+    g_unlink(path); g_rmdir(directory); g_free(path); g_free(directory);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -262,5 +320,6 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-ipc/stream-split-coalesced", test_stream_split_and_coalesced);
     g_test_add_func("/i3-ipc/stream-errors", test_stream_rejects_bad_frame_and_overflow);
     g_test_add_func("/i3-ipc/async-io", test_async_io);
+    g_test_add_func("/i3-ipc/async-unix-connect", test_async_unix_connect);
     return g_test_run();
 }
