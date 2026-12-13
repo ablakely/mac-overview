@@ -23,3 +23,8 @@ layout_test = executable('test-i3-layout', 'test_i3_layout.c',
   include_directories: inc, link_with: ipc,
   dependencies: [glib_dep, json_dep])
 test('i3 layout geometry', layout_test)
+
+preview_cache_test = executable('test-preview-cache', 'test_preview_cache.c',
+  include_directories: inc, link_with: preview_cache,
+  dependencies: glib_dep)
+test('preview cache lifecycle', preview_cache_test)
