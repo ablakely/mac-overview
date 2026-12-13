@@ -23,6 +23,8 @@ struct client_result {
     guint reported_errors;
     guint focus_successes;
     guint focus_rejections;
+    guint move_successes;
+    guint invalid_moves;
     guint timeout_source;
     GError *error;
 };
@@ -171,6 +173,12 @@ static gpointer fixture_server(gpointer data)
         !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
                      "[{\"success\":false,\"error\":\"synthetic rejection\"}]", &error))
         goto done;
+    if (!read_command_payload(G_IO_STREAM(control),
+            "[con_id=\"42\"] move container to workspace \"target; reload\\\"\"",
+            &error) ||
+        !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
+                     "[{\"success\":true}]", &error))
+        goto done;
     g_mutex_lock(&fixture->lock);
     while (fixture->observed_snapshots < 3U)
         g_cond_wait(&fixture->snapshot_ready, &fixture->lock);
@@ -199,6 +207,8 @@ done:
 
 static void focus_completed(gboolean success, const GError *error, gpointer data);
 static void focus_rejected(gboolean success, const GError *error, gpointer data);
+static void move_completed(gboolean success, const GError *error, gpointer data);
+static void invalid_move_completed(gboolean success, const GError *error, gpointer data);
 
 static void snapshot_received(const struct i3_tree_node *tree,
                              const GPtrArray *workspaces, gpointer data)
@@ -235,11 +245,42 @@ static void focus_completed(gboolean success, const GError *error, gpointer data
 static void focus_rejected(gboolean success, const GError *error, gpointer data)
 {
     struct client_result *result = data;
-    if (!success && error && error->code == G_IO_ERROR_FAILED)
+    if (!success && error && error->code == G_IO_ERROR_FAILED) {
         result->focus_rejections++;
-    else if (!result->error)
+        i3_workspace_session_move_node_async(result->session, 42,
+            "target; reload\"", move_completed, result);
+        return;
+    } else if (!result->error)
         result->error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
                                             "i3 rejection was not surfaced");
+    g_main_loop_quit(result->loop);
+}
+
+static void move_completed(gboolean success, const GError *error, gpointer data)
+{
+    struct client_result *result = data;
+    if (!success && !result->error)
+        result->error = error ? g_error_copy(error) :
+            g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "move command failed without an error");
+    if (success) {
+        result->move_successes++;
+        i3_workspace_session_move_node_async(result->session, 0, "target",
+            invalid_move_completed, result);
+        return;
+    }
+    g_main_loop_quit(result->loop);
+}
+
+static void invalid_move_completed(gboolean success, const GError *error,
+                                   gpointer data)
+{
+    struct client_result *result = data;
+    if (!success && error && error->code == G_IO_ERROR_INVALID_ARGUMENT)
+        result->invalid_moves++;
+    else if (!result->error)
+        result->error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+                                            "invalid container ID was not rejected");
     g_main_loop_quit(result->loop);
 }
 
@@ -301,6 +342,8 @@ static void test_event_invalidation_and_reconnect_resync(void)
     g_assert_cmpuint(result.reported_errors, >=, 1);
     g_assert_cmpuint(result.focus_successes, ==, 1);
     g_assert_cmpuint(result.focus_rejections, ==, 1);
+    g_assert_cmpuint(result.move_successes, ==, 1);
+    g_assert_cmpuint(result.invalid_moves, ==, 1);
     g_main_loop_unref(result.loop);
     g_object_unref(address);
     g_object_unref(fixture.listener);
