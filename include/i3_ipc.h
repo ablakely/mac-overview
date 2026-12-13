@@ -65,5 +65,12 @@ gboolean i3_ipc_write_request_finish(GOutputStream *output,
 void i3_ipc_connect_unix_async(const gchar *path, GCancellable *cancellable,
                                GAsyncReadyCallback callback, gpointer user_data);
 GSocketConnection *i3_ipc_connect_unix_finish(GAsyncResult *result, GError **error);
+/* One outstanding query is allowed per stream; events use a separate stream. */
+void i3_ipc_query_async(GIOStream *connection, uint32_t message_type,
+                        const uint8_t *payload, size_t payload_length,
+                        GCancellable *cancellable, GAsyncReadyCallback callback,
+                        gpointer user_data);
+struct i3_ipc_message *i3_ipc_query_finish(GIOStream *connection,
+                                         GAsyncResult *result, GError **error);
 
 #endif
