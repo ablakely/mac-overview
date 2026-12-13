@@ -11,6 +11,7 @@ static GQuark preview_cache_error_quark(void)
 
 struct preview_cache {
     GHashTable *entries;
+    gsize total_bytes;
 };
 
 static void entry_free(gpointer data)
@@ -47,10 +48,18 @@ static struct preview_cache_entry *entry_get_or_create(
     struct preview_cache_entry *entry = g_hash_table_lookup(
         cache->entries, GUINT_TO_POINTER(window_id));
     if (entry && entry->generation != generation) {
+        if (entry->pixels) {
+            gsize old_length = 0;
+            g_bytes_get_data(entry->pixels, &old_length);
+            cache->total_bytes -= old_length;
+        }
         g_hash_table_remove(cache->entries, GUINT_TO_POINTER(window_id));
         entry = NULL;
     }
     if (!entry) {
+        if (g_hash_table_size(cache->entries) >=
+            MAC_OVERVIEW_PREVIEW_CACHE_MAX_ENTRIES)
+            return NULL;
         entry = g_try_malloc0(sizeof(*entry));
         if (!entry) return NULL;
         entry->window_id = window_id;
@@ -81,6 +90,20 @@ gboolean preview_cache_store_live(struct preview_cache *cache,
             PREVIEW_CACHE_ERROR_LIMIT, "preview snapshot exceeds its byte limit");
         return FALSE;
     }
+    const struct preview_cache_entry *existing = preview_cache_lookup(cache,
+                                                                       window_id);
+    gsize old_length = 0;
+    if (existing && existing->pixels)
+        g_bytes_get_data(existing->pixels, &old_length);
+    gsize replaced_length = existing && existing->generation == generation
+        ? old_length : 0U;
+    if (length > MAC_OVERVIEW_PREVIEW_CACHE_MAX_BYTES -
+                 (cache->total_bytes - old_length)) {
+        g_set_error_literal(error, PREVIEW_CACHE_ERROR,
+            PREVIEW_CACHE_ERROR_LIMIT,
+            "preview cache has reached its total byte limit");
+        return FALSE;
+    }
     struct preview_cache_entry *entry = entry_get_or_create(
         cache, window_id, generation);
     if (!entry) {
@@ -90,6 +113,7 @@ gboolean preview_cache_store_live(struct preview_cache *cache,
     }
     g_clear_pointer(&entry->pixels, g_bytes_unref);
     entry->pixels = g_bytes_ref(pixels);
+    cache->total_bytes = cache->total_bytes - replaced_length + length;
     entry->width = width;
     entry->height = height;
     entry->state = PREVIEW_CACHE_LIVE;
@@ -122,6 +146,11 @@ void preview_cache_resize(struct preview_cache *cache, guint32 window_id,
     struct preview_cache_entry *entry = entry_get_or_create(
         cache, window_id, generation);
     if (!entry) return;
+    if (entry->pixels) {
+        gsize old_length = 0;
+        g_bytes_get_data(entry->pixels, &old_length);
+        cache->total_bytes -= old_length;
+    }
     g_clear_pointer(&entry->pixels, g_bytes_unref);
     entry->width = width;
     entry->height = height;
@@ -131,6 +160,13 @@ void preview_cache_resize(struct preview_cache *cache, guint32 window_id,
 void preview_cache_invalidate(struct preview_cache *cache, guint32 window_id)
 {
     if (!cache || !cache->entries || window_id == 0) return;
+    const struct preview_cache_entry *entry = preview_cache_lookup(cache,
+                                                                   window_id);
+    if (entry && entry->pixels) {
+        gsize old_length = 0;
+        g_bytes_get_data(entry->pixels, &old_length);
+        cache->total_bytes -= old_length;
+    }
     g_hash_table_remove(cache->entries, GUINT_TO_POINTER(window_id));
 }
 
