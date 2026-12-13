@@ -83,7 +83,8 @@ Forty-eight synthetic cases across eight Meson test executables pass in normal b
 ### 5. Packaging and integration
 
 - [x] Add initial Arch VCS PKGBUILD and native desktop entry using standard /usr paths.
-- [ ] Build the package from its remote Git source with makepkg; validate package contents, upgrade preservation, and clean uninstall.
+- [x] Build with makepkg against a local Git source mirror; inspect package metadata and staged executable, desktop entry, and license paths.
+- [ ] Validate makepkg source retrieval from the public URL, upgrade preservation, and clean uninstall without installing on a production host.
 - [x] Keep Xorg/i3 as optional runtime integration; do not require Apple hardware or a custom kernel.
 - [x] Keep X11, XComposite, and XDamage development dependencies optional for the read-only probe.
 - mac-applet may expose preferences later, but MacOverview remains independently usable.
