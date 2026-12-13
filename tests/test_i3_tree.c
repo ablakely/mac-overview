@@ -3,13 +3,13 @@
 #include <string.h>
 
 static const gchar fixture[] =
-    "{\\\"id\\\":1,\\\"type\\\":\\\"root\\\",\\\"layout\\\":\\\"output\\\",\\\"nodes\\\":["
-    "{\\\"id\\\":2,\\\"type\\\":\\\"output\\\",\\\"layout\\\":\\\"output\\\",\\\"nodes\\\":["
-    "{\\\"id\\\":3,\\\"type\\\":\\\"workspace\\\",\\\"name\\\":\\\"1:web\\\",\\\"visible\\\":true,\\\"focused\\\":true,"
-    "\\\"layout\\\":\\\"splith\\\",\\\"nodes\\\":["
-    "{\\\"id\\\":4,\\\"type\\\":\\\"con\\\",\\\"name\\\":\\\"tab group\\\",\\\"layout\\\":\\\"tabbed\\\",\\\"nodes\\\":["
-    "{\\\"id\\\":5,\\\"type\\\":\\\"con\\\",\\\"name\\\":\\\"browser\\\",\\\"layout\\\":\\\"none\\\"}]}],"
-    "\\\"floating_nodes\\\":[{\\\"id\\\":6,\\\"type\\\":\\\"floating_con\\\",\\\"name\\\":\\\"dialog\\\",\\\"layout\\\":\\\"none\\\"}]}]}]}";
+    "{\"id\":1,\"type\":\"root\",\"layout\":\"output\",\"nodes\":["
+    "{\"id\":2,\"type\":\"output\",\"layout\":\"output\",\"nodes\":["
+    "{\"id\":3,\"type\":\"workspace\",\"name\":\"1:web\",\"visible\":true,\"focused\":true,"
+    "\"layout\":\"splith\",\"nodes\":["
+    "{\"id\":4,\"type\":\"con\",\"name\":\"tab group\",\"layout\":\"tabbed\",\"nodes\":["
+    "{\"id\":5,\"type\":\"con\",\"name\":\"browser\",\"layout\":\"none\"}]}],"
+    "\"floating_nodes\":[{\"id\":6,\"type\":\"floating_con\",\"name\":\"dialog\",\"layout\":\"none\"}]}]}]}";
 
 static void test_nested_and_floating(void)
 {
@@ -37,7 +37,7 @@ static void test_bad_json(void)
 
 static void test_missing_required(void)
 {
-    const gchar *bad = "{\\\"type\\\":\\\"root\\\"}";
+    const gchar *bad = "{\"type\":\"root\"}";
     GError *error = NULL;
     g_assert_null(i3_tree_parse((const guint8 *)bad, strlen(bad), &error));
     g_assert_error(error, g_quark_from_static_string("i3-tree-error"), 0);
@@ -46,7 +46,7 @@ static void test_missing_required(void)
 
 static void test_wrong_child_type(void)
 {
-    const gchar *bad = "{\\\"id\\\":1,\\\"type\\\":\\\"root\\\",\\\"nodes\\\":{}}";
+    const gchar *bad = "{\"id\":1,\"type\":\"root\",\"nodes\":{}}";
     GError *error = NULL;
     g_assert_null(i3_tree_parse((const guint8 *)bad, strlen(bad), &error));
     g_assert_nonnull(error); g_clear_error(&error);
@@ -64,8 +64,8 @@ static void test_depth_bound(void)
 {
     GString *json = g_string_new(NULL);
     for (guint i = 0; i < I3_TREE_MAX_DEPTH + 2U; i++)
-        g_string_append(json, "{\\\"id\\\":1,\\\"type\\\":\\\"con\\\",\\\"nodes\\\":[");
-    g_string_append(json, "{\\\"id\\\":2,\\\"type\\\":\\\"con\\\"}");
+        g_string_append(json, "{\"id\":1,\"type\":\"con\",\"nodes\":[");
+    g_string_append(json, "{\"id\":2,\"type\":\"con\"}");
     for (guint i = 0; i < I3_TREE_MAX_DEPTH + 2U; i++) g_string_append(json, "]}");
     GError *error = NULL;
     g_assert_null(i3_tree_parse((const guint8 *)json->str, json->len, &error));
@@ -74,10 +74,10 @@ static void test_depth_bound(void)
 
 static void test_node_count_bound(void)
 {
-    GString *json = g_string_new("{\\\"id\\\":1,\\\"type\\\":\\\"root\\\",\\\"nodes\\\":[");
+    GString *json = g_string_new("{\"id\":1,\"type\":\"root\",\"nodes\":[");
     for (guint i = 0; i <= I3_TREE_MAX_NODES; i++) {
         if (i) g_string_append_c(json, ',');
-        g_string_append(json, "{\\\"id\\\":2,\\\"type\\\":\\\"con\\\"}");
+        g_string_append(json, "{\"id\":2,\"type\":\"con\"}");
     }
     g_string_append(json, "]}");
     GError *error = NULL;
