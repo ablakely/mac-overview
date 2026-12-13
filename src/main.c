@@ -26,6 +26,11 @@ struct move_context {
     gchar *target_name;
 };
 
+struct node_focus_data {
+    gint64 node_id;
+    gchar *name;
+};
+
 struct focus_context {
     GtkWindow *window;
     gchar *workspace_name;
@@ -34,6 +39,8 @@ struct focus_context {
 static void move_done(gboolean success, const GError *error, gpointer user_data);
 static void workspace_action_done(gboolean success, const GError *error,
                                   gpointer user_data);
+static void node_focus_done(gboolean success, const GError *error,
+                            gpointer user_data);
 
 static void set_status(struct app_state *state, const gchar *message)
 {
@@ -286,6 +293,57 @@ static gboolean workspace_drop(GtkDropTarget *target, const GValue *value,
     return TRUE;
 }
 
+static void node_focus_data_free(gpointer data)
+{
+    struct node_focus_data *focus = data;
+    if (!focus) return;
+    g_free(focus->name);
+    g_free(focus);
+}
+
+static void focus_window_clicked(GtkButton *button, gpointer user_data)
+{
+    struct app_state *state = user_data;
+    struct node_focus_data *focus = g_object_get_data(G_OBJECT(button),
+                                                       "node-focus-data");
+    if (!state || !focus || !state->session) return;
+    struct move_context *context = g_try_malloc0(sizeof(*context));
+    if (!context) {
+        set_status(state, "Not enough memory to request window focus.");
+        return;
+    }
+    context->window = g_object_ref(state->window);
+    context->target_name = try_strdup(focus->name);
+    if (!context->target_name) {
+        g_object_unref(context->window);
+        g_free(context);
+        set_status(state, "Not enough memory to copy window title.");
+        return;
+    }
+    i3_workspace_session_focus_node_async(state->session, focus->node_id,
+                                           node_focus_done, context);
+}
+
+static void node_focus_done(gboolean success, const GError *error,
+                            gpointer user_data)
+{
+    struct move_context *context = user_data;
+    struct app_state *state = g_object_get_data(G_OBJECT(context->window),
+                                                "macoverview-state");
+    if (state && !state->closed) {
+        if (success) {
+            gchar *message = g_strdup_printf("Focused %s", context->target_name);
+            set_status(state, message ? message : "Window focused");
+            g_free(message);
+        } else {
+            set_status(state, error ? error->message : "i3 rejected window focus");
+        }
+    }
+    g_free(context->target_name);
+    g_object_unref(context->window);
+    g_free(context);
+}
+
 static void workspace_view_free(gpointer data)
 {
     struct workspace_view *view = data;
@@ -362,14 +420,56 @@ static void snapshot_received(const struct i3_tree_node *tree,
             }
         }
         gtk_box_append(GTK_BOX(card), layout);
+        struct i3_tree_node *workspace_node = find_workspace(state->tree,
+            workspace->name, 0);
+        if (workspace_node) {
+            GError *layout_error = NULL;
+            struct i3_layout *window_layout = i3_layout_build(workspace_node,
+                I3_LAYOUT_MAX_CELLS, &layout_error);
+            g_clear_error(&layout_error);
+            if (window_layout) {
+                GtkWidget *window_buttons = gtk_flow_box_new();
+                gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(window_buttons),
+                                                 GTK_SELECTION_NONE);
+                gtk_flow_box_set_max_children_per_line(
+                    GTK_FLOW_BOX(window_buttons), 3);
+                guint count = MIN(window_layout->cells->len, 12U);
+                for (guint n = 0; n < count; n++) {
+                    const struct i3_layout_cell *cell = g_ptr_array_index(
+                        window_layout->cells, n);
+                    struct node_focus_data *focus = g_try_malloc0(sizeof(*focus));
+                    if (!focus) continue;
+                    focus->node_id = cell->node_id;
+                    focus->name = try_strdup(cell->name ? cell->name : "window");
+                    if (!focus->name) {
+                        g_free(focus);
+                        continue;
+                    }
+                    GtkWidget *focus_button = gtk_button_new_with_label(focus->name);
+                    g_object_set_data_full(G_OBJECT(focus_button),
+                        "node-focus-data", focus, node_focus_data_free);
+                    g_signal_connect(focus_button, "clicked",
+                        G_CALLBACK(focus_window_clicked), state);
+                    gtk_flow_box_append(GTK_FLOW_BOX(window_buttons),
+                                        focus_button);
+                }
+                if (window_layout->cells->len > count) {
+                    gchar *more = g_strdup_printf("%u more windows",
+                        window_layout->cells->len - count);
+                    GtkWidget *more_label = gtk_label_new(more ? more : "More windows");
+                    gtk_flow_box_append(GTK_FLOW_BOX(window_buttons), more_label);
+                    g_free(more);
+                }
+                gtk_box_append(GTK_BOX(card), window_buttons);
+                i3_layout_free(window_layout);
+            }
+        }
         gtk_list_box_append(GTK_LIST_BOX(state->workspace_list), card);
         GtkWidget *row = gtk_widget_get_parent(card);
         if (workspace->name && row)
             g_object_set_data_full(G_OBJECT(row), "workspace-name",
                                    g_strdup(workspace->name), g_free);
         if (row) {
-            struct i3_tree_node *workspace_node = find_workspace(state->tree,
-                workspace->name, 0);
             gchar *search_text = i3_search_workspace_text(workspace_node);
             if (search_text)
                 g_object_set_data_full(G_OBJECT(row), "workspace-search-text",
