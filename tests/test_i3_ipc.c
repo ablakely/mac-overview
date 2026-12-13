@@ -545,6 +545,8 @@ struct session_test_context {
     guint events;
     guint subscription_denials;
     guint disconnect_errors;
+    guint ready_states;
+    guint offline_states;
     guint timeout_source;
     GError *error;
 };
@@ -582,6 +584,16 @@ static void session_test_error(const GError *error, gpointer user_data)
     }
     if (!context->error) context->error = g_error_copy(error);
     g_main_loop_quit(context->loop);
+}
+
+static void session_test_state(enum i3_ipc_event_session_state state,
+                               gpointer user_data)
+{
+    struct session_test_context *context = user_data;
+    if (state == I3_IPC_EVENT_SESSION_READY)
+        context->ready_states++;
+    else if (state == I3_IPC_EVENT_SESSION_OFFLINE)
+        context->offline_states++;
 }
 
 static void session_server_accept(GObject *source, GAsyncResult *result, gpointer user_data);
@@ -692,8 +704,8 @@ static void test_event_session_reconnect(void)
     context.loop = g_main_loop_new(NULL, FALSE);
     context.listener = listener;
     g_socket_listener_accept_async(listener, NULL, session_server_accept, &context);
-    context.session = i3_ipc_event_session_start(path, session_test_event,
-                                                  session_test_error, &context);
+    context.session = i3_ipc_event_session_start_full(path, session_test_event,
+        session_test_error, session_test_state, &context);
     g_assert_nonnull(context.session);
     context.timeout_source = g_timeout_add_seconds(5, session_test_timeout, &context);
     g_main_loop_run(context.loop);
@@ -703,6 +715,8 @@ static void test_event_session_reconnect(void)
     g_assert_cmpuint(context.subscription_denials, ==, 1);
     g_assert_cmpuint(context.disconnect_errors, ==, 1);
     g_assert_cmpuint(context.events, ==, 3);
+    g_assert_cmpuint(context.ready_states, ==, 2);
+    g_assert_cmpuint(context.offline_states, ==, 1);
     i3_ipc_event_session_free(context.session);
     if (context.server) g_io_stream_close(G_IO_STREAM(context.server), NULL, NULL);
     g_clear_object(&context.server); g_object_unref(address); g_object_unref(listener);
