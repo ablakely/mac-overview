@@ -19,7 +19,7 @@ if [ "$#" -eq 2 ]; then
     [ "$2" = --picom ] || { echo "unknown option: $2" >&2; exit 2; }
     picom_enabled=1
 fi
-for tool in Xvfb i3 i3-msg; do
+for tool in Xvfb i3 i3-msg xsettingsd; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "missing benchmark tool: $tool" >&2
         exit 77
@@ -39,12 +39,15 @@ xvfb_pid=
 i3_pid=
 picom_pid=
 app_pid=
+xsettingsd_pid=
 cleanup() {
     [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
+    [ -z "$xsettingsd_pid" ] || kill "$xsettingsd_pid" 2>/dev/null || true
     [ -z "$picom_pid" ] || kill "$picom_pid" 2>/dev/null || true
     [ -z "$i3_pid" ] || kill "$i3_pid" 2>/dev/null || true
     [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
     [ -z "$app_pid" ] || wait "$app_pid" 2>/dev/null || true
+    [ -z "$xsettingsd_pid" ] || wait "$xsettingsd_pid" 2>/dev/null || true
     [ -z "$picom_pid" ] || wait "$picom_pid" 2>/dev/null || true
     [ -z "$i3_pid" ] || wait "$i3_pid" 2>/dev/null || true
     [ -z "$xvfb_pid" ] || wait "$xvfb_pid" 2>/dev/null || true
@@ -82,6 +85,11 @@ if [ "$picom_enabled" -eq 1 ]; then
     picom_pid=$!
     sleep 0.2
 fi
+printf 'Gtk/EnableAnimations 1\n' > "$tmp/xsettingsd.conf"
+DISPLAY=$display xsettingsd -c "$tmp/xsettingsd.conf" \
+    >"$tmp/xsettingsd.log" 2>&1 &
+xsettingsd_pid=$!
+sleep 0.1
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GSK_RENDERER=cairo \
     MACOVERVIEW_FRAME_METRICS=1 env -u I3SOCK "$app" >"$tmp/app.log" 2>&1 &
 app_pid=$!
@@ -97,6 +105,25 @@ while ! grep -q 'animation-frame-metrics transition=entry' "$tmp/app.log"; do
     sleep 0.05
 done
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK "$app" --toggle
+sleep 0.05
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK "$app" --toggle
+tries=0
+while [ "$(grep -c 'animation-frame-metrics transition=entry' "$tmp/app.log" || true)" -lt 2 ]; do
+    kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 150 ] || {
+        echo "reversed close transition did not complete an entry animation" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+if grep -q 'animation-frame-metrics transition=exit' "$tmp/app.log"; then
+    echo "cancelled close transition was reported as a completed exit" >&2
+    cat "$tmp/app.log" >&2
+    exit 1
+fi
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK "$app" --toggle
 tries=0
 while ! grep -q 'animation-frame-metrics transition=exit' "$tmp/app.log"; do
     kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/app.log" >&2; exit 1; }
@@ -111,4 +138,72 @@ done
 printf 'renderer=Cairo display=%sx%s picom=%s\n' 2880 1800 \
     "$([ "$picom_enabled" -eq 1 ] && echo enabled || echo disabled)"
 grep 'animation-frame-metrics' "$tmp/app.log"
+kill "$app_pid" 2>/dev/null || true
+wait "$app_pid" 2>/dev/null || true
+app_pid=
+kill "$xsettingsd_pid" 2>/dev/null || true
+wait "$xsettingsd_pid" 2>/dev/null || true
+xsettingsd_pid=
+printf 'Gtk/EnableAnimations 0\n' > "$tmp/xsettingsd.conf"
+DISPLAY=$display xsettingsd -c "$tmp/xsettingsd.conf" \
+    >"$tmp/xsettingsd-reduced.log" 2>&1 &
+xsettingsd_pid=$!
+sleep 0.1
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GSK_RENDERER=cairo \
+    MACOVERVIEW_FRAME_METRICS=1 env -u I3SOCK "$app" >"$tmp/reduced.log" 2>&1 &
+app_pid=$!
+tries=0
+while ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+while todo:
+    node = todo.pop()
+    if (node.get("window_properties") or {}).get("title") == "MacOverview":
+        sys.exit(0)
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(1)
+'; do
+    kill -0 "$app_pid" 2>/dev/null || { cat "$tmp/reduced.log" >&2; exit 1; }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || { echo "reduced-motion app did not appear" >&2; exit 1; }
+    sleep 0.05
+done
+sleep 0.25
+if grep -q 'animation-frame-metrics transition=entry' "$tmp/reduced.log"; then
+    echo "reduced-motion setting still started an entry animation" >&2
+    cat "$tmp/reduced.log" >&2
+    exit 1
+fi
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK "$app" --toggle
+tries=0
+while DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+while todo:
+    node = todo.pop()
+    if (node.get("window_properties") or {}).get("title") == "MacOverview":
+        sys.exit(0)
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(1)
+'; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 50 ] || {
+        echo "reduced-motion close was not immediate" >&2
+        cat "$tmp/reduced.log" >&2
+        exit 1
+    }
+    sleep 0.02
+done
+if grep -q 'animation-frame-metrics transition=' "$tmp/reduced.log"; then
+    echo "reduced-motion path emitted animation metrics" >&2
+    cat "$tmp/reduced.log" >&2
+    exit 1
+fi
+echo "transition reversal and reduced-motion checks passed"
 echo "Synthetic 2880x1800 measurements only; no physical Retina/GPU qualification."
