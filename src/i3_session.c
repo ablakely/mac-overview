@@ -389,9 +389,9 @@ static void command_query_done(GObject *source, GAsyncResult *result,
     g_free(task);
 }
 
-void i3_workspace_session_focus_async(struct i3_workspace_session *s,
-    const gchar *workspace_name, i3_workspace_command_callback callback,
-    gpointer user_data)
+static void workspace_command_async(struct i3_workspace_session *s,
+    const gchar *prefix, const gchar *workspace_name,
+    i3_workspace_command_callback callback, gpointer user_data)
 {
     if (!callback) return;
     GError *error = NULL;
@@ -400,7 +400,7 @@ void i3_workspace_session_focus_async(struct i3_workspace_session *s,
                             "i3 workspace session is not online");
     }
     GBytes *command = error ? NULL : encode_workspace_command(
-        "workspace \"", workspace_name, &error);
+        prefix, workspace_name, &error);
     if (!command) {
         callback(FALSE, error, user_data);
         g_clear_error(&error);
@@ -425,47 +425,55 @@ void i3_workspace_session_focus_async(struct i3_workspace_session *s,
     g_bytes_unref(command);
 }
 
+void i3_workspace_session_focus_async(struct i3_workspace_session *s,
+    const gchar *workspace_name, i3_workspace_command_callback callback,
+    gpointer user_data)
+{
+    workspace_command_async(s, "workspace \"", workspace_name, callback,
+                            user_data);
+}
+
+void i3_workspace_session_create_async(struct i3_workspace_session *s,
+    const gchar *workspace_name, i3_workspace_command_callback callback,
+    gpointer user_data)
+{
+    /* i3 creates the named workspace when focusing a name that does not exist. */
+    workspace_command_async(s, "workspace \"", workspace_name, callback,
+                            user_data);
+}
+
+void i3_workspace_session_rename_current_async(struct i3_workspace_session *s,
+    const gchar *workspace_name, i3_workspace_command_callback callback,
+    gpointer user_data)
+{
+    workspace_command_async(s, "rename workspace to \"", workspace_name,
+                            callback, user_data);
+}
+
 void i3_workspace_session_move_node_async(struct i3_workspace_session *s,
     gint64 node_id, const gchar *workspace_name,
     i3_workspace_command_callback callback, gpointer user_data)
 {
     if (!callback) return;
-    GError *error = NULL;
-    if (!s || g_atomic_int_get(&s->stopped) || !s->event_ready || !s->control) {
-        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED,
-                            "i3 workspace session is not online");
-    } else if (node_id <= 0) {
-        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-                            "i3 container ID must be positive");
+    if (node_id <= 0) {
+        GError *error = g_error_new_literal(G_IO_ERROR,
+            G_IO_ERROR_INVALID_ARGUMENT, "i3 container ID must be positive");
+        callback(FALSE, error, user_data);
+        g_error_free(error);
+        return;
     }
-    gchar *prefix = error ? NULL : g_strdup_printf(
+    gchar *prefix = g_strdup_printf(
         "[con_id=\"%" G_GINT64_FORMAT "\"] move container to workspace \"",
         node_id);
-    GBytes *command = error ? NULL : encode_workspace_command(
-        prefix, workspace_name, &error);
+    if (!prefix) {
+        GError *error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                                            "unable to allocate i3 command");
+        callback(FALSE, error, user_data);
+        g_error_free(error);
+        return;
+    }
+    workspace_command_async(s, prefix, workspace_name, callback, user_data);
     g_free(prefix);
-    if (!command) {
-        callback(FALSE, error, user_data);
-        g_clear_error(&error);
-        return;
-    }
-    struct command_task *task = g_try_malloc0(sizeof(*task));
-    if (!task) {
-        g_bytes_unref(command);
-        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
-                            "unable to allocate i3 command state");
-        callback(FALSE, error, user_data);
-        g_clear_error(&error);
-        return;
-    }
-    task->session = session_ref(s);
-    task->callback = callback;
-    task->user_data = user_data;
-    gsize length = 0;
-    const guint8 *data = g_bytes_get_data(command, &length);
-    i3_ipc_query_async(s->control, I3_IPC_RUN_COMMAND, data, length,
-        s->control_cancel, command_query_done, task);
-    g_bytes_unref(command);
 }
 
 struct i3_workspace_session *i3_workspace_session_start(
