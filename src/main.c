@@ -18,10 +18,17 @@ struct workspace_view {
     gchar *name;
 };
 
+struct move_context {
+    GtkWindow *window;
+    gchar *target_name;
+};
+
 struct focus_context {
     GtkWindow *window;
     gchar *workspace_name;
 };
+
+static void move_done(gboolean success, const GError *error, gpointer user_data);
 
 static void set_status(struct app_state *state, const gchar *message)
 {
@@ -100,6 +107,29 @@ static struct i3_tree_node *find_workspace(struct i3_tree_node *node,
     return NULL;
 }
 
+static const gchar *find_node_workspace(const struct i3_tree_node *node,
+                                        gint64 node_id,
+                                        const gchar *workspace_name,
+                                        guint depth)
+{
+    if (!node || depth > I3_TREE_MAX_DEPTH) return NULL;
+    if (g_strcmp0(node->type, "workspace") == 0)
+        workspace_name = node->name;
+    if (node->id == node_id && g_strcmp0(node->type, "con") == 0)
+        return workspace_name;
+    GPtrArray *arrays[] = {(GPtrArray *)node->nodes,
+                           (GPtrArray *)node->floating_nodes};
+    for (guint a = 0; a < G_N_ELEMENTS(arrays); a++) {
+        for (guint i = 0; arrays[a] && i < arrays[a]->len; i++) {
+            const gchar *found = find_node_workspace(
+                g_ptr_array_index(arrays[a], i), node_id, workspace_name,
+                depth + 1U);
+            if (found) return found;
+        }
+    }
+    return NULL;
+}
+
 static void draw_workspace(GtkDrawingArea *drawing, cairo_t *cr, int width,
                            int height, gpointer user_data)
 {
@@ -169,6 +199,73 @@ static void draw_workspace(GtkDrawingArea *drawing, cairo_t *cr, int width,
     i3_layout_free(layout);
 }
 
+static GdkContentProvider *drag_prepare(GtkDragSource *source, gdouble x,
+                                       gdouble y, gpointer user_data)
+{
+    (void)source;
+    struct workspace_view *view = user_data;
+    struct i3_tree_node *workspace = find_workspace(view->state->tree,
+                                                     view->name, 0);
+    if (!workspace) return NULL;
+    GtkWidget *widget = gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(source));
+    GError *error = NULL;
+    struct i3_layout *layout = i3_layout_build(workspace,
+        I3_LAYOUT_MAX_CELLS, &error);
+    g_clear_error(&error);
+    if (!layout) return NULL;
+    gint64 node_id = i3_layout_hit_test(layout, gtk_widget_get_width(widget),
+        gtk_widget_get_height(widget), x, y);
+    i3_layout_free(layout);
+    if (node_id <= 0) return NULL;
+    GValue value = G_VALUE_INIT;
+    g_value_init(&value, G_TYPE_INT64);
+    g_value_set_int64(&value, node_id);
+    GdkContentProvider *provider = gdk_content_provider_new_for_value(&value);
+    g_value_unset(&value);
+    return provider;
+}
+
+static gboolean workspace_drop(GtkDropTarget *target, const GValue *value,
+                               gdouble x, gdouble y, gpointer user_data)
+{
+    (void)target; (void)x; (void)y;
+    GtkListBoxRow *row = GTK_LIST_BOX_ROW(user_data);
+    struct app_state *state = g_object_get_data(G_OBJECT(row),
+                                                 "workspace-app-state");
+    const gchar *name = g_object_get_data(G_OBJECT(row), "workspace-name");
+    gint64 node_id = g_value_get_int64(value);
+    if (!state || !state->session || !name || node_id <= 0) return FALSE;
+    const gchar *source_name = find_node_workspace(state->tree, node_id, NULL, 0);
+    if (!source_name) {
+        set_status(state, "The dragged window is no longer in the i3 layout.");
+        return FALSE;
+    }
+    if (g_strcmp0(name, source_name) == 0) {
+        set_status(state, "Drop the window on a different workspace.");
+        return FALSE;
+    }
+    struct move_context *context = g_try_malloc0(sizeof(*context));
+    if (!context) {
+        set_status(state, "Not enough memory to request the move.");
+        return FALSE;
+    }
+    context->window = g_object_ref(state->window);
+    context->target_name = try_strdup(name);
+    if (!context->target_name) {
+        g_object_unref(context->window);
+        g_free(context);
+        set_status(state, "Not enough memory to copy destination name.");
+        return FALSE;
+    }
+    i3_workspace_session_move_node_async(state->session, node_id,
+        context->target_name, move_done, context);
+    gchar *message = g_strdup_printf("Moving window to %s…", name);
+    set_status(state, message ? message : "Moving window…");
+    g_free(message);
+    return TRUE;
+}
+
 static void workspace_view_free(gpointer data)
 {
     struct workspace_view *view = data;
@@ -236,6 +333,10 @@ static void snapshot_received(const struct i3_tree_node *tree,
             if (view->name) {
                 gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(layout),
                     draw_workspace, view, workspace_view_free);
+                GtkDragSource *source = gtk_drag_source_new();
+                gtk_drag_source_set_actions(source, GDK_ACTION_MOVE);
+                g_signal_connect(source, "prepare", G_CALLBACK(drag_prepare), view);
+                gtk_widget_add_controller(layout, GTK_EVENT_CONTROLLER(source));
             } else {
                 g_free(view);
             }
@@ -246,6 +347,13 @@ static void snapshot_received(const struct i3_tree_node *tree,
         if (workspace->name && row)
             g_object_set_data_full(G_OBJECT(row), "workspace-name",
                                    g_strdup(workspace->name), g_free);
+        if (row) {
+            g_object_set_data(G_OBJECT(row), "workspace-app-state", state);
+            GtkDropTarget *target = gtk_drop_target_new(G_TYPE_INT64,
+                                                        GDK_ACTION_MOVE);
+            g_signal_connect(target, "drop", G_CALLBACK(workspace_drop), row);
+            gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(target));
+        }
         if (row) g_object_set_data(G_OBJECT(row), "workspace-focused",
                                    GINT_TO_POINTER(workspace->focused));
         if (workspace->focused && row)
@@ -280,11 +388,6 @@ static void session_error(const GError *error, gpointer user_data)
     if (!state->closed)
         set_status(state, error ? error->message : "i3 session error");
 }
-
-struct move_context {
-    GtkWindow *window;
-    gchar *target_name;
-};
 
 struct focused_node {
     const struct i3_tree_node *node;
