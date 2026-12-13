@@ -18,6 +18,16 @@ struct i3_ipc_frame
     size_t frame_length;
 };
 
+struct i3_ipc_stream {
+    GByteArray *buffer;
+    gboolean failed;
+};
+
+struct i3_ipc_message {
+    uint32_t message_type;
+    GBytes *payload;
+};
+
 /* 1: complete valid header, 0: more bytes are needed, -1: invalid header. */
 int i3_ipc_decode_header(const uint8_t *bytes, size_t length,
                          uint32_t *message_type, uint32_t *payload_length);
@@ -29,5 +39,14 @@ int i3_ipc_decode_frame(const uint8_t *bytes, size_t length,
 /* i3 specifies host-native integer byte order in IPC headers. */
 GBytes *i3_ipc_encode_request(uint32_t message_type,
                               const uint8_t *payload, size_t payload_length);
+
+void i3_ipc_stream_init(struct i3_ipc_stream *stream);
+void i3_ipc_stream_clear(struct i3_ipc_stream *stream);
+gboolean i3_ipc_stream_feed(struct i3_ipc_stream *stream,
+                            const uint8_t *bytes, size_t length, GError **error);
+/* 1: message returned, 0: incomplete input, -1: malformed/failed stream. */
+int i3_ipc_stream_next(struct i3_ipc_stream *stream,
+                       struct i3_ipc_message **message, GError **error);
+void i3_ipc_message_free(struct i3_ipc_message *message);
 
 #endif
