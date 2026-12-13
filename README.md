@@ -4,7 +4,7 @@ MacOverview is a planned, optional Linux desktop application inspired by Mission
 
 ## Project status
 
-The repository bootstrap provides project instructions, a roadmap, a GTK application shell, bounded i3 IPC request framing, incremental decoding and asynchronous GIO message I/O, plus bounded GET_TREE and GET_WORKSPACES JSON parsers. Twenty-five synthetic cases cover bounded native-endian request encoding, incremental/coalesced frame decoding, asynchronous message reads/writes, nested tiling/floating trees, workspace visibility/focus and output association, malformed data, and structural limits including the maximum supported nesting depth. It does **not** implement workspace overview, a live i3 connection, previews, window movement, gestures, or animation. Those remain roadmap items.
+The repository bootstrap provides project instructions, a roadmap, a GTK application shell, bounded i3 IPC request framing, incremental decoding, asynchronous GIO message I/O and Unix-domain socket connection, plus bounded GET_TREE and GET_WORKSPACES JSON parsers. Twenty-six synthetic cases cover bounded native-endian request encoding, incremental/coalesced frame decoding, asynchronous Unix-socket connect and message reads/writes, nested tiling/floating trees, workspace visibility/focus and output association, malformed data, and structural limits including the maximum supported nesting depth. It does **not** implement workspace overview, a live i3 connection, previews, window movement, gestures, or animation. Those remain roadmap items.
 
 ## Design boundaries
 
@@ -21,7 +21,7 @@ See [ROADMAP.md](ROADMAP.md) for staged implementation and qualification criteri
 
 ## Build and test
 
-Dependencies: C compiler, Meson, Ninja, GTK 4, GLib, and json-glib development files.
+Dependencies: C compiler, Meson, Ninja, GTK 4, GLib/GIO, gio-unix, and json-glib development files.
 
 ```sh
 meson setup build
