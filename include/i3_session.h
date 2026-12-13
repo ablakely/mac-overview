@@ -34,5 +34,8 @@ void i3_workspace_session_free(struct i3_workspace_session *session);
 void i3_workspace_session_focus_async(struct i3_workspace_session *session,
     const gchar *workspace_name, i3_workspace_command_callback callback,
     gpointer user_data);
+void i3_workspace_session_move_node_async(struct i3_workspace_session *session,
+    gint64 node_id, const gchar *workspace_name,
+    i3_workspace_command_callback callback, gpointer user_data);
 
 #endif
