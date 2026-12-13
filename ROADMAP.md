@@ -8,7 +8,7 @@ The first visible milestone is an overview of i3 workspaces and their tiling str
 
 ## Current state
 
-The repository has a GTK 4 shell, bounded i3 IPC request/event handling, separate event and request streams, reconnect/resynchronization, and bounded GET_TREE/GET_WORKSPACES parsers. The GTK interface lists workspaces, searches workspace names and window titles, renders layout-only miniatures, exposes keyboard-accessible Focus actions for up to 12 windows per workspace, switches workspaces, moves an explicitly selected window by destination selector or drag/drop, and creates or renames workspaces through validated i3 commands. Move actions exclude MacOverview itself.
+The repository has a GTK 4 shell, bounded i3 IPC request/event handling, separate event and request streams, reconnect/resynchronization, and bounded GET_TREE/GET_WORKSPACES parsers. The GTK interface lists workspaces, searches workspace names and window titles, renders layout-only miniatures, exposes keyboard-accessible Focus actions for up to 12 windows per workspace, switches workspaces, moves an explicitly selected window by destination selector or drag/drop, and creates or renames workspaces through validated i3 commands. Move actions exclude MacOverview itself. Successful workspace selection, window focus, and workspace creation close the overview after the i3 reply; failures leave it open.
 
 The geometry model normalizes and clips i3 rectangles, preserves floating leaves, falls back to equal slots when geometry is missing, and caps rendered cells. The hit-test helper chooses overlapping floating leaves and rejects invalid coordinates. The memory-only preview cache marks snapshots live/cached/placeholder, rejects hidden-window captures, caps each snapshot at 16 MiB and the total cache at 64 MiB/256 entries, and invalidates stale pixels on resize or window-ID generation change. A read-only optional X11 probe detects Composite/Damage extension support and the per-screen compositor-selection owner. No XComposite capture path is connected, and no window pixels are captured.
 
@@ -56,11 +56,12 @@ Forty-eight synthetic cases across eight Meson test executables pass in normal b
 - [x] Add validated workspace create/focus and current-workspace rename commands with escaped names and surfaced i3 errors.
 - [x] Add up to twelve keyboard-accessible Focus buttons per workspace using positive con_id commands.
 - [x] Add GTK name entry, Create, and Rename current actions backed by the async session API.
+- [x] Dismiss MacOverview after successful workspace/window selection or creation; retain the window on action failure so the error is visible.
 - [x] Exercise workspace creation, current-workspace rename, pointer workspace selection, per-window Focus, explicit-source Move, and miniature drag/drop with xdotool in disposable Xvfb+i3 against a synthetic Xlib client.
 - [ ] Exercise pointer/touchpad drag and drop, Move, command rejection, and keyboard navigation against a controlled i3/Xorg session.
 - [x] Add `tests/run-i3-xvfb-smoke.sh` and verify app startup/window registration against a disposable Xvfb+i3 instance; it does not exercise controls or the active desktop.
 - [x] Cover initial snapshot, event invalidation, reconnect resynchronization, quoted workspace commands, con_id focus and move commands, and command rejection with synthetic IPC fixtures.
-Synthetic IPC tests validate focus, move, create, and rename commands. Controlled GTK checks cover create, rename, workspace selection, Focus, explicit-source Move, and drag/drop of a synthetic Xlib client. Touchpad drag and live compositor behavior remain unqualified.
+Synthetic IPC tests validate focus, move, create, and rename commands. Controlled GTK checks cover create, rename, workspace selection, Focus, explicit-source Move, and drag/drop of a synthetic Xlib client. Workspace selection switched to the target and removed the overview window from i3 GET_TREE. Touchpad drag and live compositor behavior remain unqualified.
 
 ### 3. Preview provider
 
