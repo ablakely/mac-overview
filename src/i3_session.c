@@ -42,7 +42,8 @@ struct command_task {
     gpointer user_data;
 };
 
-static GBytes *encode_workspace_focus(const gchar *name, GError **error)
+static GBytes *encode_workspace_command(const gchar *prefix, const gchar *name,
+                                        GError **error)
 {
     if (!name || !name[0] || strlen(name) > I3_COMMAND_MAX_BYTES ||
         !g_utf8_validate(name, -1, NULL)) {
@@ -50,8 +51,8 @@ static GBytes *encode_workspace_focus(const gchar *name, GError **error)
                             "workspace name is empty, invalid UTF-8, or too long");
         return NULL;
     }
-    GString *command = g_string_sized_new(strlen(name) + 16U);
-    g_string_append(command, "workspace \"");
+    GString *command = g_string_sized_new(strlen(name) + strlen(prefix) + 2U);
+    g_string_append(command, prefix);
     for (const guchar *p = (const guchar *)name; *p; p++) {
         if (*p < 0x20U || *p == 0x7fU) {
             g_string_free(command, TRUE);
@@ -352,7 +353,7 @@ static gboolean command_reply_succeeded(const guint8 *json, gsize length,
                 if (message && JSON_NODE_HOLDS_VALUE(message) &&
                     json_node_get_value_type(message) == G_TYPE_STRING)
                     g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                                "i3 rejected workspace focus: %s",
+                                "i3 rejected workspace command: %s",
                                 json_node_get_string(message));
             }
         }
@@ -364,8 +365,8 @@ static gboolean command_reply_succeeded(const guint8 *json, gsize length,
     return success;
 }
 
-static void focus_query_done(GObject *source, GAsyncResult *result,
-                             gpointer user_data)
+static void command_query_done(GObject *source, GAsyncResult *result,
+                               gpointer user_data)
 {
     struct command_task *task = user_data;
     GError *error = NULL;
@@ -398,7 +399,8 @@ void i3_workspace_session_focus_async(struct i3_workspace_session *s,
         g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED,
                             "i3 workspace session is not online");
     }
-    GBytes *command = error ? NULL : encode_workspace_focus(workspace_name, &error);
+    GBytes *command = error ? NULL : encode_workspace_command(
+        "workspace \"", workspace_name, &error);
     if (!command) {
         callback(FALSE, error, user_data);
         g_clear_error(&error);
@@ -419,7 +421,50 @@ void i3_workspace_session_focus_async(struct i3_workspace_session *s,
     gsize length = 0;
     const guint8 *data = g_bytes_get_data(command, &length);
     i3_ipc_query_async(s->control, I3_IPC_RUN_COMMAND, data, length,
-        s->control_cancel, focus_query_done, task);
+        s->control_cancel, command_query_done, task);
+    g_bytes_unref(command);
+}
+
+void i3_workspace_session_move_node_async(struct i3_workspace_session *s,
+    gint64 node_id, const gchar *workspace_name,
+    i3_workspace_command_callback callback, gpointer user_data)
+{
+    if (!callback) return;
+    GError *error = NULL;
+    if (!s || g_atomic_int_get(&s->stopped) || !s->event_ready || !s->control) {
+        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED,
+                            "i3 workspace session is not online");
+    } else if (node_id <= 0) {
+        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "i3 container ID must be positive");
+    }
+    gchar *prefix = error ? NULL : g_strdup_printf(
+        "[con_id=\"%" G_GINT64_FORMAT "\"] move container to workspace \"",
+        node_id);
+    GBytes *command = error ? NULL : encode_workspace_command(
+        prefix, workspace_name, &error);
+    g_free(prefix);
+    if (!command) {
+        callback(FALSE, error, user_data);
+        g_clear_error(&error);
+        return;
+    }
+    struct command_task *task = g_try_malloc0(sizeof(*task));
+    if (!task) {
+        g_bytes_unref(command);
+        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                            "unable to allocate i3 command state");
+        callback(FALSE, error, user_data);
+        g_clear_error(&error);
+        return;
+    }
+    task->session = session_ref(s);
+    task->callback = callback;
+    task->user_data = user_data;
+    gsize length = 0;
+    const guint8 *data = g_bytes_get_data(command, &length);
+    i3_ipc_query_async(s->control, I3_IPC_RUN_COMMAND, data, length,
+        s->control_cancel, command_query_done, task);
     g_bytes_unref(command);
 }
 
