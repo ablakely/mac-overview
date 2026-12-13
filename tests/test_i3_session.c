@@ -25,6 +25,9 @@ struct client_result {
     guint focus_rejections;
     guint move_successes;
     guint invalid_moves;
+    guint created_workspaces;
+    guint renamed_workspaces;
+    guint rejected_workspace_names;
     guint timeout_source;
     GError *error;
 };
@@ -179,6 +182,15 @@ static gpointer fixture_server(gpointer data)
         !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
                      "[{\"success\":true}]", &error))
         goto done;
+    if (!read_command_payload(G_IO_STREAM(control),
+            "workspace \"new desk; mode resize; #\"", &error) ||
+        !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
+                     "[{\"success\":true}]", &error) ||
+        !read_command_payload(G_IO_STREAM(control),
+            "rename workspace to \"renamed\\\"; reload\"", &error) ||
+        !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
+                     "[{\"success\":true}]", &error))
+        goto done;
     g_mutex_lock(&fixture->lock);
     while (fixture->observed_snapshots < 3U)
         g_cond_wait(&fixture->snapshot_ready, &fixture->lock);
@@ -209,6 +221,10 @@ static void focus_completed(gboolean success, const GError *error, gpointer data
 static void focus_rejected(gboolean success, const GError *error, gpointer data);
 static void move_completed(gboolean success, const GError *error, gpointer data);
 static void invalid_move_completed(gboolean success, const GError *error, gpointer data);
+static void create_completed(gboolean success, const GError *error, gpointer data);
+static void rename_completed(gboolean success, const GError *error, gpointer data);
+static void invalid_workspace_name(gboolean success, const GError *error,
+                                   gpointer data);
 
 static void snapshot_received(const struct i3_tree_node *tree,
                              const GPtrArray *workspaces, gpointer data)
@@ -281,6 +297,51 @@ static void invalid_move_completed(gboolean success, const GError *error,
     else if (!result->error)
         result->error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
                                             "invalid container ID was not rejected");
+    if (!result->error)
+        i3_workspace_session_create_async(result->session,
+            "new desk; mode resize; #", create_completed, result);
+    else g_main_loop_quit(result->loop);
+}
+
+static void create_completed(gboolean success, const GError *error, gpointer data)
+{
+    struct client_result *result = data;
+    if (!success) {
+        result->error = error ? g_error_copy(error) :
+            g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "workspace creation failed");
+        g_main_loop_quit(result->loop);
+        return;
+    }
+    result->created_workspaces++;
+    i3_workspace_session_rename_current_async(result->session,
+        "renamed\"; reload", rename_completed, result);
+}
+
+static void rename_completed(gboolean success, const GError *error, gpointer data)
+{
+    struct client_result *result = data;
+    if (!success) {
+        result->error = error ? g_error_copy(error) :
+            g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "workspace rename failed");
+        g_main_loop_quit(result->loop);
+        return;
+    }
+    result->renamed_workspaces++;
+    i3_workspace_session_create_async(result->session, "bad\nname",
+                                       invalid_workspace_name, result);
+}
+
+static void invalid_workspace_name(gboolean success, const GError *error,
+                                   gpointer data)
+{
+    struct client_result *result = data;
+    if (!success && error && error->code == G_IO_ERROR_INVALID_ARGUMENT)
+        result->rejected_workspace_names++;
+    else
+        result->error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+            "workspace command accepted a control character");
     g_main_loop_quit(result->loop);
 }
 
@@ -344,6 +405,9 @@ static void test_event_invalidation_and_reconnect_resync(void)
     g_assert_cmpuint(result.focus_rejections, ==, 1);
     g_assert_cmpuint(result.move_successes, ==, 1);
     g_assert_cmpuint(result.invalid_moves, ==, 1);
+    g_assert_cmpuint(result.created_workspaces, ==, 1);
+    g_assert_cmpuint(result.renamed_workspaces, ==, 1);
+    g_assert_cmpuint(result.rejected_workspace_names, ==, 1);
     g_main_loop_unref(result.loop);
     g_object_unref(address);
     g_object_unref(fixture.listener);
