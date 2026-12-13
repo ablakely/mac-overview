@@ -232,6 +232,17 @@ static void test_async_io(void)
     i3_ipc_read_message_async(input, G_PRIORITY_DEFAULT, NULL, async_read_done, &context);
     g_main_loop_run(context.loop);
     g_assert_null(context.message); g_assert_error(context.error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT);
+    g_clear_error(&context.error); g_object_unref(input);
+
+    guint8 short_body[I3_IPC_HEADER_SIZE + 2] = {0};
+    memcpy(short_body, I3_IPC_MAGIC, I3_IPC_MAGIC_SIZE);
+    write_native32(short_body + I3_IPC_MAGIC_SIZE, 4);
+    write_native32(short_body + I3_IPC_MAGIC_SIZE + sizeof(uint32_t), 4);
+    memcpy(short_body + I3_IPC_HEADER_SIZE, "ab", 2);
+    input = g_memory_input_stream_new_from_data(short_body, sizeof(short_body), NULL);
+    i3_ipc_read_message_async(input, G_PRIORITY_DEFAULT, NULL, async_read_done, &context);
+    g_main_loop_run(context.loop);
+    g_assert_null(context.message); g_assert_error(context.error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT);
     g_clear_error(&context.error); g_object_unref(input); g_main_loop_unref(context.loop);
 }
 
