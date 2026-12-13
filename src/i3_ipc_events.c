@@ -30,8 +30,9 @@ struct i3_ipc_event_session {
     struct i3_ipc_event_watch *watch;
     i3_ipc_event_callback event_callback;
     i3_ipc_event_error_callback error_callback;
+    i3_ipc_event_session_state_callback state_callback;
     gpointer user_data;
-    GDestroyNotify user_data_destroy;
+    gboolean ready;
 };
 
 static struct i3_ipc_event_watch *event_watch_ref(struct i3_ipc_event_watch *watch)
