@@ -1,0 +1,76 @@
+# MacOverview roadmap
+
+## Mission and scope
+
+MacOverview is an optional, unprivileged X11 application inspired by Mission Control and Spaces, initially for i3. It organizes workspace navigation and previews without replacing i3 or Picom. It should also run on ordinary non-Apple Linux systems.
+
+The first visible milestone is an overview of i3 workspaces and their tiling structure, with keyboard and pointer navigation. Previews and animation are optional providers; missing preview access must never prevent workspace navigation.
+
+## Current state
+
+The repository bootstrap contains a GTK 4 application shell and bounded i3 IPC framing module with synthetic unit tests. No real i3 IPC connection, workspace overview, window action, preview capture, gesture binding, or animation is implemented. No desktop session has been accessed by the synthetic tests.
+
+Chosen project license: MIT, matching the MacControl owner's existing macfand license and attribution.
+
+## Architecture
+
+- C with GTK 4 and GLib; Meson/Ninja build.
+- i3 IPC over its documented Unix socket. Bound frame sizes, parse replies separately from events, keep event and request/reply connections independent, and resynchronize with GET_TREE after reconnect or restart.
+- Preserve the full i3 tree, including split, tabbed, stacked, floating, scratchpad, output, and workspace structure.
+- XComposite/XDamage is an optional pixel provider. Cooperate with Picom, do not take over its redirection, and never map hidden windows for capture.
+- Copy valid visible captures into application-owned cache for hidden workspaces; represent unavailable content with explicit cached or placeholder state.
+- Keep workspace model, IPC, preview provider, animation scheduling, and GTK presentation separate.
+- GTK 4 is the initial native shell. The production thumbnail renderer remains undecided until a GTK-native canvas and explicit OpenGL composition prototype are measured on the active Xorg renderer.
+
+## Milestones
+
+### 0. Repository and protocol foundation
+
+- Add project instructions, roadmap, license, GTK shell, Meson build, and i3 IPC frame decoder.
+- Test valid, incomplete, oversized, and malformed frames with synthetic bytes.
+- No live session integration or feature claims.
+
+### 1. i3 state model
+
+- Implement GET_TREE and GET_WORKSPACES parsing with bounded input, tree depth, node count, and string handling.
+- Preserve the hierarchy and runtime IDs.
+- Maintain separate request and event sockets; handle events arriving around replies.
+- Resynchronize after reconnect and i3 restart.
+- Add synthetic fixtures for split/tabbed/stacked layouts, floating windows, scratchpad, multiple outputs, invalid JSON, truncated replies, and reordered events.
+
+### 2. Safe navigation and actions
+
+- Show workspaces and current visibility from i3 state.
+- Add keyboard selection, focus, workspace creation/rename, and window movement through validated RUN_COMMAND.
+- Surface command failures; rebuild state from i3 rather than optimistically changing the model.
+- Add integration tests against a controlled i3 session only after synthetic IPC coverage is complete.
+
+### 3. Preview provider
+
+- Detect whether visible windows can be named through XComposite while Picom is active.
+- Use XDamage for visible-window updates and coalesce damage.
+- Copy captures into application-owned cache before unmap; label them cached and stale.
+- Invalidate on close, XID reuse, remap, resize, visual changes, and i3 restart.
+- Fall back to app icons or neutral placeholders. Never map hidden windows or change workspace to obtain pixels.
+
+### 4. Rendering and interaction
+
+- Compare GTK-native drawing with OpenGL composition using representative layouts and Retina-sized outputs.
+- Measure frame-time percentiles, missed 16.67 ms deadlines, input-to-present latency, startup cost, memory, and idle CPU with Picom enabled and disabled.
+- Target 60 Hz on Intel Iris Pro only as an unqualified target until measured.
+- Support animated entry/exit, cancellation, reduced motion, keyboard navigation, and pointer selection.
+- Touchégg actions can trigger overview transitions; finger-follow interaction requires a separate qualified continuous-input provider.
+
+### 5. Packaging and integration
+
+- Add standard Linux packaging after dependencies and install paths stabilize.
+- Keep Xorg/i3 optional dependencies explicit; do not require Apple hardware or a custom kernel.
+- mac-applet may expose preferences later, but MacOverview remains independently usable.
+- Preserve user Touchégg configuration and detect gesture conflicts; never rewrite it silently.
+
+## Qualification boundaries
+
+- Synthetic tests do not qualify behavior with a live i3 session, Picom, XComposite, Touchégg, or Retina display.
+- Hidden-workspace live previews are not promised.
+- Smooth 60 Hz, low idle use, and finger tracking remain measured goals, not implemented or qualified claims.
+- Do not wake a runtime-suspended Radeon for rendering.
