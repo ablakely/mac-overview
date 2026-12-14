@@ -2021,6 +2021,8 @@ static void workspace_row_selected(GtkListBox *list, GtkListBoxRow *row,
                                                   "workspace-focused"))) return;
     const gchar *name = g_object_get_data(G_OBJECT(row), "workspace-name");
     if (!name || !state->session) return;
+    if (state->ui_diagnostics)
+        g_message("workspace row-selected name=\"%s\"", name);
     struct focus_context *context = g_try_malloc0(sizeof(*context));
     if (!context) {
         set_status(state, "Not enough memory to request workspace focus.");

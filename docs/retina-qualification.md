@@ -86,6 +86,12 @@ documented sanitizer configuration.
 
 ## Reporting limits and recovery
 
+- The isolated Xvfb+i3 smoke changes the focused workspace while the overview
+  remains open, waits for both i3 snapshots to reconcile, and checks that no
+  GTK user row-selection callback is emitted by programmatic selection updates.
+  This is synthetic evidence for the focus feedback guard; it neither proves
+  physical flicker is fixed nor qualifies actual desktop input behavior.
+
 - GTK `after-paint` and frame-clock callbacks are not proof of X Present,
   compositor commit, vblank, or panel scanout. Report them with those exact
   names. A 60 Hz physical claim needs presentation/vblank instrumentation in a

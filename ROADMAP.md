@@ -258,6 +258,25 @@ The animation benchmark reverses an in-progress close and checks that a fresh en
   traces and improve horizontal Spaces presentation. Physical flicker and
   Retina thumbnail qualification remain with the owner.
 
+## Focus feedback verification follow-up (2026-12-14)
+
+- Added a diagnostic-only counter point at the GTK workspace row-selection
+  callback and an Xvfb+i3 scenario that changes the focused i3 workspace twice
+  while MacOverview is open. The scenario waits for each i3 tree snapshot to be
+  reconciled, then verifies that the user-selection callback count did not
+  change. This covers the existing blocked-signal focus refresh path and guards
+  against programmatic focus snapshots being echoed back as IPC focus requests.
+- Overlay smoke completed with exit status 0 on normal, ASan/UBSan
+  (`detect_leaks=0`), and GCC analyzer builds. Classic-mode smoke completed with
+  exit status 0 on normal. ASan/UBSan and analyzer classic-mode runs reached the
+  focus assertion but stalled later during the GTK toggle portion of the harness;
+  no assertion or sanitizer diagnostic preceded the stall. This harness behavior
+  remains to investigate. Xvfb uses synthetic workspaces and Cairo/software
+  rendering; it does not diagnose or resolve the owner's physical hover flicker.
+- Next: isolate the sanitizer/analyzer GTK toggle stall, then move to horizontal
+  Spaces presentation and appearance configuration. Physical hover and Retina
+  preview quality still require owner testing on the accelerated desktop.
+
 ## Retina-sized preview capture and miniature filtering (2026-12-13)
 
 - Increased the bounded per-snapshot and X11 source/RGBA buffer limits from 16 MiB to 24 MiB while retaining the 64 MiB aggregate cache and 8192-pixel dimension limit. This removes the previous rejection of a 2880x1800, 32-bpp window (20.7 MiB), a common fullscreen Retina-sized case.
