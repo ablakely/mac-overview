@@ -235,6 +235,29 @@ The animation benchmark reverses an in-progress close and checks that a fresh en
 - This confirms the GTK callback can respond quickly after Escape, while the Cairo Xvfb renderer misses the 60 Hz target. It does not measure physical input, compositor presentation, or Iris Pro scanout. No live desktop, Touchégg device, or GPU power state was accessed.
 - Next: investigate a native accelerated composition path and benchmark it with synthetic displays where a real GL renderer is available; keep the CrackBook Retina/Iris Pro result explicitly unqualified until a reviewed physical measurement procedure is authorized.
 
+## Keyed workspace reconciliation follow-up (2026-12-14)
+
+- Workspace rows are now reconciled by workspace name. Removed workspaces lose
+  only their own row; unchanged workspace trees retain their existing GTK row
+  object and drawing area; a workspace whose i3 subtree changes gets its card
+  refreshed in place. This keeps unaffected row identity, selection and pointer
+  hover attached while unrelated workspaces change, and avoids clearing the
+  list or explicitly resetting its scroll adjustment. Exact viewport-anchor
+  preservation through row removal remains untested.
+- The isolated Xvfb+i3 smoke creates a second workspace and confirms the
+  original workspace row's GTK object identity is unchanged across the update.
+  It also verifies focus-only updates, overlay and classic presentation,
+  toggle dismissal/reopen, oversized-input rejection, and Escape dismissal.
+  The full 10-test Meson suite and the Xvfb smoke pass in normal,
+  ASan/UBSan (`detect_leaks=0`), and GCC analyzer builds.
+- This confirms the reconciliation behavior in an Xvfb/Cairo fixture. It does
+  not prove the owner-reported hover flicker is fixed, and the physical
+  CrackBook desktop was not accessed. Retained rows with changed window trees
+  refresh their card contents; only unaffected workspace rows are preserved.
+- Next: investigate the remaining hover/focus feedback path in synthetic i3
+  traces and improve horizontal Spaces presentation. Physical flicker and
+  Retina thumbnail qualification remain with the owner.
+
 ## Retina-sized preview capture and miniature filtering (2026-12-13)
 
 - Increased the bounded per-snapshot and X11 source/RGBA buffer limits from 16 MiB to 24 MiB while retaining the 64 MiB aggregate cache and 8192-pixel dimension limit. This removes the previous rejection of a 2880x1800, 32-bpp window (20.7 MiB), a common fullscreen Retina-sized case.

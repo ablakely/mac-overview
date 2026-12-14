@@ -40,6 +40,16 @@ image is not stretched to the shape of its layout cell. A unit test checks the
 4:3-in-2:1 fit geometry. Recheck the reported terminal preview quality on the
 owner's accelerated desktop before claiming the visible defect is resolved.
 
+Keyed workspace reconciliation also has an isolated interaction check: the
+fixture creates a second i3 workspace and verifies that the original row keeps
+the same GTK object identity while the new row is added. Normal, ASan/UBSan
+(`detect_leaks=0`), and GCC analyzer versions pass. This validates the row
+identity logic under Xvfb only; it does not establish that physical hover
+flicker has stopped. The sanitizer UI harness disables LeakSanitizer because
+GTK allocations reported during forced process termination are outside the
+focused address/undefined-behavior check; standalone Meson tests still use the
+documented sanitizer configuration.
+
 ## Preconditions
 
 - Confirm the owner has explicitly approved a bounded test session and has

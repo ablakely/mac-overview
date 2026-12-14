@@ -1547,6 +1547,142 @@ static void refresh_workspace_focus_rows(struct app_state *state,
                              state->row_selected_handler);
 }
 
+static GtkWidget *build_workspace_card(struct app_state *state,
+                                       const struct i3_workspace *workspace,
+                                       struct i3_tree_node *workspace_node)
+{
+    gchar *text = g_strdup_printf("%s%s%s%s",
+        workspace->focused ? "●  " : "○  ",
+        workspace->name ? workspace->name : "(unnamed)",
+        workspace->output && workspace->output[0] ? "    ·    " : "",
+        workspace->output && workspace->output[0] ? workspace->output : "");
+    GtkWidget *label = gtk_label_new(text ? text : "Workspace");
+    g_free(text);
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_widget_set_margin_start(label, 12);
+    gtk_widget_set_margin_end(label, 12);
+    gtk_widget_set_margin_top(label, 8);
+    gtk_widget_set_margin_bottom(label, 8);
+    GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_box_append(GTK_BOX(card), label);
+
+    GtkWidget *layout = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(layout), 420);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(layout), 210);
+    struct workspace_view *view = g_try_malloc0(sizeof(*view));
+    if (view) {
+        view->state = state;
+        view->name = try_strdup(workspace->name);
+        if (view->name) {
+            gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(layout),
+                draw_workspace, view, workspace_view_free);
+            g_object_set_data(G_OBJECT(layout), "macoverview-workspace-view",
+                              view);
+            GtkDragSource *source = gtk_drag_source_new();
+            gtk_drag_source_set_actions(source, GDK_ACTION_MOVE);
+            g_signal_connect(source, "prepare", G_CALLBACK(drag_prepare), view);
+            gtk_widget_add_controller(layout, GTK_EVENT_CONTROLLER(source));
+        } else {
+            g_free(view);
+        }
+    }
+    gtk_box_append(GTK_BOX(card), layout);
+
+    if (!workspace_node) return card;
+    GError *layout_error = NULL;
+    struct i3_layout *window_layout = i3_layout_build(workspace_node,
+        I3_LAYOUT_MAX_CELLS, &layout_error);
+    g_clear_error(&layout_error);
+    if (!window_layout) return card;
+
+    GtkWidget *window_buttons = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(window_buttons),
+                                    GTK_SELECTION_NONE);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(window_buttons), 3);
+    guint count = MIN(window_layout->cells->len, 12U);
+    for (guint n = 0; n < count; n++) {
+        const struct i3_layout_cell *cell = g_ptr_array_index(
+            window_layout->cells, n);
+        if (cell->window_id && cell->window_id == state->own_window_id)
+            continue;
+        struct node_focus_data *focus = g_try_malloc0(sizeof(*focus));
+        if (!focus) continue;
+        focus->node_id = cell->node_id;
+        focus->window_id = cell->window_id;
+        focus->name = display_name(cell->name);
+        if (!focus->name) {
+            g_free(focus);
+            continue;
+        }
+        GtkWidget *focus_button = gtk_button_new_with_label(focus->name);
+        GtkWidget *button_label = gtk_button_get_child(GTK_BUTTON(focus_button));
+        gtk_label_set_max_width_chars(GTK_LABEL(button_label), 24);
+        gtk_label_set_ellipsize(GTK_LABEL(button_label), PANGO_ELLIPSIZE_END);
+        g_object_set_data_full(G_OBJECT(focus_button), "node-focus-data",
+                               focus, node_focus_data_free);
+        g_signal_connect(focus_button, "clicked",
+                         G_CALLBACK(focus_window_clicked), state);
+        GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+        gtk_box_append(GTK_BOX(actions), focus_button);
+        if (g_strcmp0(focus->name, "MacOverview") != 0) {
+            struct node_focus_data *move = g_try_malloc0(sizeof(*move));
+            if (move) {
+                move->node_id = focus->node_id;
+                move->name = try_strdup(focus->name);
+            }
+            if (move && move->name) {
+                GtkWidget *move_button = gtk_button_new_with_label("Move");
+                gchar *tooltip = g_strdup_printf(
+                    "Move %s to the selected workspace", focus->name);
+                if (tooltip) {
+                    gtk_widget_set_tooltip_text(move_button, tooltip);
+                    g_free(tooltip);
+                }
+                g_object_set_data_full(G_OBJECT(move_button), "node-focus-data",
+                    move, node_focus_data_free);
+                g_signal_connect(move_button, "clicked",
+                    G_CALLBACK(move_window_clicked), state);
+                gtk_box_append(GTK_BOX(actions), move_button);
+            } else if (move) {
+                node_focus_data_free(move);
+            }
+        }
+        gtk_flow_box_append(GTK_FLOW_BOX(window_buttons), actions);
+    }
+    if (window_layout->cells->len > count) {
+        gchar *more = g_strdup_printf("%u more windows",
+            window_layout->cells->len - count);
+        gtk_flow_box_append(GTK_FLOW_BOX(window_buttons),
+            gtk_label_new(more ? more : "More windows"));
+        g_free(more);
+    }
+    gtk_box_append(GTK_BOX(card), window_buttons);
+    i3_layout_free(window_layout);
+    return card;
+}
+
+static void configure_workspace_row(GtkWidget *row,
+                                    const struct i3_workspace *workspace,
+                                    const struct i3_tree_node *workspace_node,
+                                    struct app_state *state)
+{
+    g_object_set_data_full(G_OBJECT(row), "workspace-name",
+        try_strdup(workspace->name), g_free);
+    g_object_set_data(G_OBJECT(row), "workspace-focused",
+                      GINT_TO_POINTER(workspace->focused));
+    gchar *search_text = i3_search_workspace_text(workspace_node);
+    g_object_set_data_full(G_OBJECT(row), "workspace-search-text",
+                           search_text, g_free);
+    g_object_set_data(G_OBJECT(row), "workspace-app-state", state);
+    if (!g_object_get_data(G_OBJECT(row), "workspace-drop-target")) {
+        GtkDropTarget *target = gtk_drop_target_new(G_TYPE_INT64,
+                                                    GDK_ACTION_MOVE);
+        g_signal_connect(target, "drop", G_CALLBACK(workspace_drop), row);
+        gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(target));
+        g_object_set_data(G_OBJECT(row), "workspace-drop-target", target);
+    }
+}
+
 static void snapshot_received(const struct i3_tree_node *tree,
                              const GPtrArray *workspaces, gpointer user_data)
 {
@@ -1557,9 +1693,9 @@ static void snapshot_received(const struct i3_tree_node *tree,
         set_status(state, "Not enough memory to retain the i3 layout.");
         return;
     }
-    gboolean structure_unchanged = state->tree &&
-        tree_structure_equal(state->tree, new_tree, 0U);
-    i3_tree_node_free(state->tree);
+    struct i3_tree_node *old_tree = state->tree;
+    gboolean structure_unchanged = old_tree &&
+        tree_structure_equal(old_tree, new_tree, 0U);
     state->tree = new_tree;
     struct i3_tree_node *self = find_overview_window(state->tree, 0U);
     state->own_con_id = self ? self->id : 0;
@@ -1582,10 +1718,11 @@ static void snapshot_received(const struct i3_tree_node *tree,
         if (state->preview_cache) request_visible_previews(state, workspaces);
 #endif
         set_status(state, "Connected to i3 · workspace data is current");
+        i3_tree_node_free(old_tree);
         return;
     }
-    if (state->ui_diagnostics)
-        g_message("workspace reconciliation=structure-change rows=rebuilt");
+    guint rows_preserved = 0U;
+    guint rows_rebuilt = 0U;
     GtkStringList *move_names = gtk_string_list_new(NULL);
     guint default_target = GTK_INVALID_LIST_POSITION;
     for (guint i = 0; i < workspaces->len; i++) {
@@ -1600,156 +1737,101 @@ static void snapshot_received(const struct i3_tree_node *tree,
                             G_LIST_MODEL(move_names));
     gtk_drop_down_set_selected(GTK_DROP_DOWN(state->move_target), default_target);
     g_object_unref(move_names);
-    clear_workspace_list(state);
-    for (guint i = 0; i < workspaces->len; i++) {
-        const struct i3_workspace *workspace = g_ptr_array_index((GPtrArray *)workspaces, i);
-        gchar *text = g_strdup_printf("%s%s%s%s", workspace->focused ? "●  " : "○  ",
-            workspace->name ? workspace->name : "(unnamed)",
-            workspace->output && workspace->output[0] ? "    ·    " : "",
-            workspace->output && workspace->output[0] ? workspace->output : "");
-        GtkWidget *label = gtk_label_new(text ? text : "Workspace");
-        gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
-        gtk_widget_set_margin_start(label, 12);
-        gtk_widget_set_margin_end(label, 12);
-        gtk_widget_set_margin_top(label, 8);
-        gtk_widget_set_margin_bottom(label, 8);
-        GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-        gtk_box_append(GTK_BOX(card), label);
-        GtkWidget *layout = gtk_drawing_area_new();
-        gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(layout), 420);
-        gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(layout), 210);
-        struct workspace_view *view = g_try_malloc0(sizeof(*view));
-        if (view) {
-            view->state = state;
-            view->name = try_strdup(workspace->name);
-            if (view->name) {
-                gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(layout),
-                    draw_workspace, view, workspace_view_free);
-                g_object_set_data(G_OBJECT(layout),
-                    "macoverview-workspace-view", view);
-                GtkDragSource *source = gtk_drag_source_new();
-                gtk_drag_source_set_actions(source, GDK_ACTION_MOVE);
-                g_signal_connect(source, "prepare", G_CALLBACK(drag_prepare), view);
-                gtk_widget_add_controller(layout, GTK_EVENT_CONTROLLER(source));
-            } else {
-                g_free(view);
+
+    /* Drop removed workspace rows, retaining every surviving row object so
+     * scroll position, pointer hover and selection stay attached to the same
+     * workspace when an unrelated tree branch changes. */
+    for (GtkWidget *row = gtk_widget_get_first_child(state->workspace_list);
+         row;) {
+        GtkWidget *next = gtk_widget_get_next_sibling(row);
+        const gchar *name = g_object_get_data(G_OBJECT(row), "workspace-name");
+        gboolean found = !name && workspaces->len == 0U;
+        for (guint i = 0; name && i < workspaces->len; i++) {
+            const struct i3_workspace *candidate = g_ptr_array_index(
+                (GPtrArray *)workspaces, i);
+            if (g_strcmp0(candidate->name, name) == 0) {
+                found = TRUE;
+                break;
             }
         }
-        gtk_box_append(GTK_BOX(card), layout);
-        struct i3_tree_node *workspace_node = find_workspace(state->tree,
-            workspace->name, 0);
-        if (workspace_node) {
-            GError *layout_error = NULL;
-            struct i3_layout *window_layout = i3_layout_build(workspace_node,
-                I3_LAYOUT_MAX_CELLS, &layout_error);
-            g_clear_error(&layout_error);
-            if (window_layout) {
-                GtkWidget *window_buttons = gtk_flow_box_new();
-                gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(window_buttons),
-                                                 GTK_SELECTION_NONE);
-                gtk_flow_box_set_max_children_per_line(
-                    GTK_FLOW_BOX(window_buttons), 3);
-                guint count = MIN(window_layout->cells->len, 12U);
-                for (guint n = 0; n < count; n++) {
-                    const struct i3_layout_cell *cell = g_ptr_array_index(
-                        window_layout->cells, n);
-            if (cell->window_id != 0U &&
-                cell->window_id == state->own_window_id)
-                continue;
-                    struct node_focus_data *focus = g_try_malloc0(sizeof(*focus));
-                    if (!focus) continue;
-                    focus->node_id = cell->node_id;
-                    focus->window_id = cell->window_id;
-                    focus->name = display_name(cell->name);
-                    if (!focus->name) {
-                        g_free(focus);
-                        continue;
-                    }
-                    GtkWidget *focus_button = gtk_button_new_with_label(focus->name);
-                    GtkWidget *button_label = gtk_button_get_child(
-                        GTK_BUTTON(focus_button));
-                    gtk_label_set_max_width_chars(GTK_LABEL(button_label), 24);
-                    gtk_label_set_ellipsize(GTK_LABEL(button_label),
-                                             PANGO_ELLIPSIZE_END);
-                    g_object_set_data_full(G_OBJECT(focus_button),
-                        "node-focus-data", focus, node_focus_data_free);
-                    g_signal_connect(focus_button, "clicked",
-                        G_CALLBACK(focus_window_clicked), state);
-                    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-                    gtk_box_append(GTK_BOX(actions), focus_button);
-                    if (g_strcmp0(focus->name, "MacOverview") != 0) {
-                        struct node_focus_data *move =
-                            g_try_malloc0(sizeof(*move));
-                        if (move) {
-                            move->node_id = focus->node_id;
-                            move->name = try_strdup(focus->name);
-                        }
-                        if (move && move->name) {
-                            GtkWidget *move_button =
-                                gtk_button_new_with_label("Move");
-                            gchar *tooltip = g_strdup_printf(
-                                "Move %s to the selected workspace", focus->name);
-                            if (tooltip) {
-                                gtk_widget_set_tooltip_text(move_button, tooltip);
-                                g_free(tooltip);
-                            }
-                            g_object_set_data_full(G_OBJECT(move_button),
-                                "node-focus-data", move, node_focus_data_free);
-                            g_signal_connect(move_button, "clicked",
-                                G_CALLBACK(move_window_clicked), state);
-                            gtk_box_append(GTK_BOX(actions), move_button);
-                        } else if (move) {
-                            node_focus_data_free(move);
-                        }
-                    }
-                    gtk_flow_box_append(GTK_FLOW_BOX(window_buttons), actions);
-                }
-                if (window_layout->cells->len > count) {
-                    gchar *more = g_strdup_printf("%u more windows",
-                        window_layout->cells->len - count);
-                    GtkWidget *more_label = gtk_label_new(more ? more : "More windows");
-                    gtk_flow_box_append(GTK_FLOW_BOX(window_buttons), more_label);
-                    g_free(more);
-                }
-                gtk_box_append(GTK_BOX(card), window_buttons);
-                i3_layout_free(window_layout);
-            }
-        }
-        gtk_list_box_append(GTK_LIST_BOX(state->workspace_list), card);
-        GtkWidget *row = gtk_widget_get_parent(card);
-        if (workspace->name && row)
-            g_object_set_data_full(G_OBJECT(row), "workspace-name",
-                                   g_strdup(workspace->name), g_free);
-        if (row) {
-            gchar *search_text = i3_search_workspace_text(workspace_node);
-            if (search_text)
-                g_object_set_data_full(G_OBJECT(row), "workspace-search-text",
-                                       search_text, g_free);
-        }
-        if (row) {
-            g_object_set_data(G_OBJECT(row), "workspace-app-state", state);
-            GtkDropTarget *target = gtk_drop_target_new(G_TYPE_INT64,
-                                                        GDK_ACTION_MOVE);
-            g_signal_connect(target, "drop", G_CALLBACK(workspace_drop), row);
-            gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(target));
-        }
-        if (row) g_object_set_data(G_OBJECT(row), "workspace-focused",
-                                   GINT_TO_POINTER(workspace->focused));
-        if (workspace->focused && row)
-            gtk_list_box_select_row(GTK_LIST_BOX(state->workspace_list),
-                                    GTK_LIST_BOX_ROW(row));
-        g_free(text);
+        if (!found) gtk_list_box_remove(GTK_LIST_BOX(state->workspace_list), row);
+        row = next;
     }
-    if (workspaces->len == 0) {
+    for (guint i = 0; i < workspaces->len; i++) {
+        const struct i3_workspace *workspace = g_ptr_array_index(
+            (GPtrArray *)workspaces, i);
+        struct i3_tree_node *workspace_node = find_workspace(state->tree,
+            workspace->name, 0U);
+        GtkWidget *row = NULL;
+        for (GtkWidget *candidate = gtk_widget_get_first_child(
+                 state->workspace_list); candidate;
+             candidate = gtk_widget_get_next_sibling(candidate)) {
+            if (g_strcmp0(g_object_get_data(G_OBJECT(candidate),
+                    "workspace-name"), workspace->name) == 0) {
+                row = candidate;
+                break;
+            }
+        }
+        struct i3_tree_node *previous_node = old_tree
+            ? find_workspace(old_tree, workspace->name, 0U) : NULL;
+        const gboolean unchanged = row && previous_node && workspace_node &&
+            tree_structure_equal(previous_node, workspace_node, 0U);
+        if (row && unchanged) {
+            GtkWidget *card = gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(row));
+            GtkWidget *label = card ? gtk_widget_get_first_child(card) : NULL;
+            gchar *text = g_strdup_printf("%s%s%s%s",
+                workspace->focused ? "●  " : "○  ",
+                workspace->name ? workspace->name : "(unnamed)",
+                workspace->output && workspace->output[0] ? "    ·    " : "",
+                workspace->output && workspace->output[0]
+                    ? workspace->output : "");
+            if (GTK_IS_LABEL(label) && text &&
+                g_strcmp0(gtk_label_get_text(GTK_LABEL(label)), text) != 0)
+                gtk_label_set_text(GTK_LABEL(label), text);
+            g_free(text);
+            GtkWidget *layout = label ? gtk_widget_get_next_sibling(label) : NULL;
+            if (GTK_IS_DRAWING_AREA(layout)) gtk_widget_queue_draw(layout);
+            configure_workspace_row(row, workspace, workspace_node, state);
+            rows_preserved++;
+            if (state->ui_diagnostics)
+                g_message("workspace row name=\"%s\" action=preserved row=%p",
+                    workspace->name ? workspace->name : "(unnamed)",
+                    (void *)row);
+        } else {
+            GtkWidget *card = build_workspace_card(state, workspace,
+                                                    workspace_node);
+            const gboolean existed = row != NULL;
+            if (row) {
+                gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), card);
+            } else {
+                gtk_list_box_append(GTK_LIST_BOX(state->workspace_list), card);
+                row = gtk_widget_get_parent(card);
+            }
+            if (row) configure_workspace_row(row, workspace, workspace_node,
+                                              state);
+            rows_rebuilt++;
+            if (state->ui_diagnostics && row)
+                g_message("workspace row name=\"%s\" action=%s row=%p",
+                    workspace->name ? workspace->name : "(unnamed)",
+                    existed ? "refreshed" : "created", (void *)row);
+        }
+    }
+    if (workspaces->len == 0 &&
+        !gtk_widget_get_first_child(state->workspace_list)) {
         GtkWidget *empty = gtk_label_new("i3 has no workspaces to display.");
         gtk_widget_set_margin_top(empty, 16);
         gtk_list_box_append(GTK_LIST_BOX(state->workspace_list), empty);
     }
+    refresh_workspace_focus_rows(state, workspaces);
+    if (state->ui_diagnostics)
+        g_message("workspace reconciliation=keyed preserved=%u rebuilt=%u",
+                  rows_preserved, rows_rebuilt);
     gtk_list_box_invalidate_filter(GTK_LIST_BOX(state->workspace_list));
 #ifdef HAVE_PREVIEW_PROVIDER
     if (state->preview_cache) request_visible_previews(state, workspaces);
 #endif
     set_status(state, "Connected to i3 · workspace data is current");
+    i3_tree_node_free(old_tree);
 }
 
 static void session_state_changed(enum i3_workspace_session_state session_state,

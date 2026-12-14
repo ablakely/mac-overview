@@ -251,6 +251,35 @@ while ! grep -q 'workspace reconciliation=incremental rows=preserved' \
     sleep 0.05
 done
 echo "focus-only i3 update preserved workspace rows"
+workspace_row_id=$(grep 'workspace row name="1" ' "$tmp/app.log" | tail -n 1 |
+    sed -n 's/.* row=\([^ ]*\)$/\1/p')
+[ -n "$workspace_row_id" ] || {
+    echo "could not record the initial workspace row identity" >&2
+    cat "$tmp/app.log" >&2
+    exit 1
+}
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg 'workspace macoverview-reconcile-fixture' >/dev/null
+tries=0
+while ! grep -q 'workspace reconciliation=keyed preserved=[1-9]' \
+    "$tmp/app.log"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 50 ] || {
+        echo "new workspace did not use keyed reconciliation" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+if ! grep -q "workspace row name=\"1\" action=preserved row=$workspace_row_id" \
+    "$tmp/app.log"; then
+    echo "unaffected workspace row identity was not retained" >&2
+    cat "$tmp/app.log" >&2
+    exit 1
+fi
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg "[con_id=\"$self_con_id\"] focus" >/dev/null
+echo "adding a workspace retained the unrelated row widget identity"
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GTK_A11Y=none \
     GTK_USE_PORTAL=0 GIO_USE_VFS=local GSK_RENDERER=cairo \
     "$app" --toggle
