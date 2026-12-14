@@ -1,9 +1,44 @@
 # Retina, renderer, and Touchégg qualification
 
-This procedure is not yet authorized to run on CrackBook's active desktop. It
-requires separate owner authorization because it opens test windows in a real
-Xorg/i3 session and observes physical input/display behavior. Do not restart or
-reconfigure Xorg, i3, Picom, Touchégg, DPMS, GMUX, or either GPU as part of it.
+The owner has performed an initial usability trial on CrackBook's active
+desktop and reported functional and visual results in the roadmap below. The
+instrumented performance and gesture measurements in this procedure remain
+future work and require owner authorization because they open/move test windows
+and observe physical input/display behavior. Do not restart or reconfigure
+Xorg, i3, Picom, Touchégg, DPMS, GMUX, or either GPU as part of them.
+
+## Owner-reported initial trial (2026-12-13)
+
+Startup, i3 IPC, workspace discovery across both monitors, nested horizontal
+and vertical layouts, titles and visible-window thumbnails worked. Internal
+Retina and external Dell workspaces were correctly identified. The application
+was tiled as an ordinary i3 window; hover flicker, stretched/pixelated terminal
+thumbnails, self-inclusion, and a development-utility visual identity were
+reported. Causes are unknown and no fixes have been physically re-qualified.
+
+The reported compositor is Picom v13 revision `d87a5ba`, GLX backend, with
+Intel Iris Pro P5200 / Mesa Crocus EGL hardware acceleration. GLX, Present,
+RandR, Shape and Sync are available. Touchégg already provides three-finger
+workspace switching; Devilspie and Devilspie2 are absent and are not
+dependencies. These are owner-reported environment details, not independently
+measured in this session. Do not change the active desktop configuration.
+
+## Isolated UI regression evidence (2026-12-14)
+
+`tests/run-i3-xvfb-smoke.sh` passed in both `--overlay` and `--classic` startup
+modes against private Xvfb, i3, and D-Bus instances. It verified that overlay
+mode is represented by i3's floating container tree, classic mode stays tiled,
+focus-only workspace updates preserve existing rows, `--toggle` dismisses and
+reopens the application, oversized workspace input is rejected without
+closing it, and Escape dismisses it. The synthetic fixture used Xvfb's Cairo
+renderer. It does not qualify native Intel/Picom rendering, Retina preview
+quality, physical hover flicker, or Touchégg input. No live desktop settings
+were changed.
+
+Thumbnail painting now uses a centered contain fit so the captured client
+image is not stretched to the shape of its layout cell. A unit test checks the
+4:3-in-2:1 fit geometry. Recheck the reported terminal preview quality on the
+owner's accelerated desktop before claiming the visible defect is resolved.
 
 ## Preconditions
 

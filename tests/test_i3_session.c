@@ -28,6 +28,8 @@ struct client_result {
     guint created_workspaces;
     guint renamed_workspaces;
     guint focused_nodes;
+    guint floated_nodes;
+    guint tiled_nodes;
     guint rejected_node_ids;
     guint rejected_workspace_names;
     guint timeout_source;
@@ -195,6 +197,14 @@ static gpointer fixture_server(gpointer data)
         !read_command_payload(G_IO_STREAM(control),
             "[con_id=\"73\"] focus", &error) ||
         !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
+                     "[{\"success\":true}]", &error) ||
+        !read_command_payload(G_IO_STREAM(control),
+            "[con_id=\"74\"] floating enable", &error) ||
+        !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
+                     "[{\"success\":true}]", &error) ||
+        !read_command_payload(G_IO_STREAM(control),
+            "[con_id=\"74\"] floating disable", &error) ||
+        !write_reply(G_IO_STREAM(control), I3_IPC_RUN_COMMAND,
                      "[{\"success\":true}]", &error))
         goto done;
     g_mutex_lock(&fixture->lock);
@@ -341,6 +351,38 @@ static void rename_completed(gboolean success, const GError *error, gpointer dat
                                            focused_node, result);
 }
 
+static void tiled_done(gboolean success, const GError *error, gpointer data);
+
+static void floating_done(gboolean success, const GError *error, gpointer data)
+{
+    struct client_result *result = data;
+    if (!success) {
+        result->error = error ? g_error_copy(error) :
+            g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "i3 float request failed");
+        g_main_loop_quit(result->loop);
+        return;
+    }
+    result->floated_nodes++;
+    i3_workspace_session_tile_node_async(result->session, 74,
+                                          tiled_done, result);
+}
+
+static void tiled_done(gboolean success, const GError *error, gpointer data)
+{
+    struct client_result *result = data;
+    if (!success) {
+        result->error = error ? g_error_copy(error) :
+            g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "i3 tile request failed");
+        g_main_loop_quit(result->loop);
+        return;
+    }
+    result->tiled_nodes++;
+    i3_workspace_session_focus_node_async(result->session, 0,
+                                           invalid_node, result);
+}
+
 static void focused_node(gboolean success, const GError *error, gpointer data)
 {
     struct client_result *result = data;
@@ -352,8 +394,8 @@ static void focused_node(gboolean success, const GError *error, gpointer data)
         return;
     }
     result->focused_nodes++;
-    i3_workspace_session_focus_node_async(result->session, 0,
-                                           invalid_node, result);
+    i3_workspace_session_float_node_async(result->session, 74,
+                                           floating_done, result);
 }
 
 static void invalid_node(gboolean success, const GError *error, gpointer data)
@@ -446,6 +488,8 @@ static void test_event_invalidation_and_reconnect_resync(void)
     g_assert_cmpuint(result.created_workspaces, ==, 1);
     g_assert_cmpuint(result.renamed_workspaces, ==, 1);
     g_assert_cmpuint(result.focused_nodes, ==, 1);
+    g_assert_cmpuint(result.floated_nodes, ==, 1);
+    g_assert_cmpuint(result.tiled_nodes, ==, 1);
     g_assert_cmpuint(result.rejected_node_ids, ==, 1);
     g_assert_cmpuint(result.rejected_workspace_names, ==, 1);
     g_main_loop_unref(result.loop);

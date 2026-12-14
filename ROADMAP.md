@@ -2,9 +2,34 @@
 
 ## Mission and scope
 
-MacOverview is an optional, unprivileged X11 application inspired by Mission Control and Spaces, initially for i3. It organizes workspace navigation and previews without replacing i3 or Picom. It should also run on ordinary non-Apple Linux systems.
+MacOverview is an optional, unprivileged X11 interaction layer inspired by Mission Control and Spaces, initially for i3. **Keep i3, i3.** MacOverview preserves i3's tree, configuration, assignments, keyboard shortcuts and `i3-msg` behavior, and works normally when closed. It is not a replacement window manager, dock, or desktop environment, and should also run on ordinary non-Apple Linux systems.
 
 The first visible milestone is an overview of i3 workspaces and their tiling structure, with keyboard and pointer navigation. Previews are optional; missing preview access must never prevent workspace navigation. Entry and exit now use an optional GTK frame-clock fade.
+
+The vertical workspace manager remains available as a classic/diagnostic
+presentation. The product direction is a floating or fullscreen Mission
+Control overlay with a horizontal Spaces strip, large previews, one-handed
+pointer navigation, animated entry/exit and window expansion/collapse, drag
+and drop, workspace menus, search, and optional application-grouped Exposé.
+Opening it must not alter the i3 tree to capture or display windows. Tabbed and
+stacked containers should have both layout-preserving and expanded-window
+preview modes; selecting a preview focuses its existing container. Hidden
+windows must never be mapped or cycled solely for capture.
+
+On multiple monitors, provide independent overview surfaces and workspace
+strips grouped by i3 output, coordinated transitions, cross-output movement,
+and recovery from vertical layouts, mixed DPI/resolution, and hotplug. i3 stays
+authoritative for ownership. Per-workspace tiling/floating/hybrid/tabbed/stacked
+policies are exploratory and must not silently override existing i3 rules. Any
+persistent policy helper would be an optional user-session component with
+separately documented ownership. No dock is planned; Spotlight-like search
+should build on the owner's Rofi setup.
+
+Appearance settings should be documented and suitable for future MacApplet
+integration: light/dark, Aqua-inspired and modern macOS-inspired styles,
+optional Aero-like effects, accent color, dimming, transparency/blur, rounded
+previews, shadows, easing/duration, and reduced motion. Effects remain
+optional, with an opaque low-cost mode and no Radeon dependency.
 
 ## Current state
 
@@ -152,9 +177,60 @@ The 2880x1800 benchmark also passed in ASan/UBSan and GCC analyzer builds. Acros
 
 The animation benchmark reverses an in-progress close and checks that a fresh entry completes without a completed-exit metric, then checks a full exit. A private `xsettingsd` with `Gtk/EnableAnimations=0` suppresses entry/exit metrics and closes without a fade. The Xvfb fixture passed with Picom disabled and enabled in normal, ASan/UBSan, and GCC analyzer builds after verifying the official Arch Xvfb package signature and extracting only its binary under `/tmp`; no package was installed on the host. It records window-map and entry-complete startup timings, request-to-first-frame-callback latency, and two-second idle CPU/RSS observations. Across both Picom settings, map time was 282–454 ms, entry completion 457–629 ms, request-to-first-callback 48 µs–30.6 ms (depending on transition/build), idle CPU reported 0.00% with 0.50 percentage-point sampling resolution, and RSS ranged from 212 MiB to 449 MiB (ASan overhead). Frame intervals were 33–67 ms, with missed 16.67 ms deadlines; Picom did not bring the Cairo Xvfb path to 60 Hz. These are synthetic process/frame-callback observations only; they do not measure X input-to-present, compositor scanout, or native Retina/Iris Pro performance. `sh -n` and each normal, ASan/UBSan, and analyzer Meson suite pass 9/9. No active display or Touchégg device was accessed.
 
+## Owner-reported CrackBook usability trial (2026-12-13)
+
+- The owner launched the current build on the active desktop. Reported success:
+  startup, i3 IPC, workspaces on both monitors, nested horizontal/vertical
+  layouts, titles and visible-window thumbnails, and correct internal Retina
+  and external Dell workspace identity.
+- Reported usability issues: it opens as an ordinary tiled window; hover
+  flickers UI elements; terminal thumbnails are stretched and pixelated; the
+  overview includes itself; the vertical workspace list reads as a developer
+  utility rather than Mission Control. Flicker and image distortion causes are
+  unconfirmed; widget reconciliation, texture conversion and crop/stride are
+  hypotheses to investigate, not established causes.
+- Reported environment: Xorg, i3, Picom v13 revision `d87a5ba` with GLX,
+  hardware-accelerated Intel Iris Pro P5200/Mesa Crocus EGL, and available
+  GLX/Present/RandR/Shape/Sync extensions. The owner uses an existing
+  Touchégg three-finger workspace gesture. Devilspie/Devilspie2 are absent and
+  must not become dependencies. Preserve the live desktop and compositor
+  configuration.
+- Corrective order: floating overlay that leaves i3 layout untouched; stable
+  widget identities and incremental workspace reconciliation; inspect i3
+  focus-event feedback; correct thumbnail aspect ratio and verify stride,
+  pixel format, crop and alpha; bounded adaptive thumbnail resolution; exclude
+  MacOverview's own windows; retain scroll and pointer state through updates.
+- Future presentation must remain optional alongside the classic manager and
+  keep i3 as the sole window/workspace owner. Hover-flicker fixes are not
+  physically qualified until the owner confirms the observed behavior is gone.
+
 ## Follow-up preview and animation qualification (2026-12-13)
 
 - Re-ran `tests/run-preview-ui-xvfb.sh` on the latest branch using a disposable 1440x1800 Xvfb+i3+Picom display. It passed visible capture, XDamage-triggered recapture, cached drawing for a hidden workspace without hidden capture, and refresh after returning to the visible workspace.
+
+## Overlay and preview correction checkpoint (2026-12-14)
+
+- The application now offers a default undecorated floating presentation and
+  `--classic` tiled presentation. An isolated Xvfb+i3 integration run passed
+  startup and verified each expected i3 container mode. The owner-reported
+  live desktop mode has not yet been rechecked.
+- The app excludes its own X window ID from preview capture requests, layout
+  painting, and focus controls. On focus-only i3 snapshots with an unchanged
+  structural tree, workspace rows are retained and updated in place; the
+  synthetic focus fixture confirmed the incremental path. This is evidence of
+  widget preservation, not proof that the owner's observed hover flicker is
+  fixed.
+- The workspace layout renderer now contains captured thumbnails within each
+  i3 layout cell while preserving the image aspect ratio. A unit test verifies
+  a 4:3 preview is letterboxed in a 2:1 cell. Source capture still validates
+  X11 image dimensions, scanline padding, pixel depth, visual masks, and crop
+  bounds before producing RGBA bytes. The physical terminal distortion report
+  requires rechecking on the owner's accelerated desktop.
+- The isolated Xvfb+i3 smoke suite passed in both overlay and classic modes,
+  including focus-only reconciliation, `--toggle` dismiss/reopen, rejection of
+  an oversized workspace command, and Escape dismissal. Xvfb uses Cairo
+  software rendering and does not qualify Picom/Intel animation performance,
+  Retina image quality, or physical input behavior.
 - Re-ran `tests/run-animation-benchmark-xvfb.sh` at synthetic 2880x1800 with Picom disabled and enabled. Entry/exit frame intervals remained 33–67 ms, with missed 16.67 ms deadlines; Escape handler-to-GDK-after-paint measured 532 µs without Picom and 605 µs with Picom. Startup-to-entry was 515 ms/455 ms and two-second idle CPU rounded to 0.00% at 0.50 percentage-point resolution; RSS was about 213 MiB in both runs.
 - This confirms the GTK callback can respond quickly after Escape, while the Cairo Xvfb renderer misses the 60 Hz target. It does not measure physical input, compositor presentation, or Iris Pro scanout. No live desktop, Touchégg device, or GPU power state was accessed.
 - Next: investigate a native accelerated composition path and benchmark it with synthetic displays where a real GL renderer is available; keep the CrackBook Retina/Iris Pro result explicitly unqualified until a reviewed physical measurement procedure is authorized.

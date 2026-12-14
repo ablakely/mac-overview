@@ -1,5 +1,7 @@
 #include "preview_surface.h"
 
+#include <math.h>
+
 static GBytes *checkerboard_rgba(guint width, guint height)
 {
     gsize length = (gsize)width * height * 4U;
@@ -65,6 +67,20 @@ static void test_invalid_pixel_length_is_rejected(void)
     g_bytes_unref(bytes);
 }
 
+static void test_fit_letterboxes_without_distortion(void)
+{
+    struct preview_fit_rect fit = {0};
+    g_assert_true(preview_surface_fit(200.0, 100.0, 4.0, 3.0, &fit));
+    g_assert_cmpfloat_with_epsilon(fit.width, 133.333333, 0.001);
+    g_assert_cmpfloat_with_epsilon(fit.height, 100.0, 0.001);
+    g_assert_cmpfloat_with_epsilon(fit.x, 33.333333, 0.001);
+    g_assert_cmpfloat_with_epsilon(fit.y, 0.0, 0.001);
+    g_assert_cmpfloat_with_epsilon(fit.width / fit.height, 4.0 / 3.0,
+                                   0.00001);
+    g_assert_false(preview_surface_fit(0.0, 100.0, 4.0, 3.0, &fit));
+    g_assert_false(preview_surface_fit(200.0, 100.0, NAN, 3.0, &fit));
+}
+
 struct async_result {
     GMainLoop *loop;
     cairo_surface_t *surface;
@@ -110,6 +126,8 @@ int main(int argc, char **argv)
                     test_bilinear_filter_smooths_checkerboard);
     g_test_add_func("/preview-surface/reject-invalid-length",
                     test_invalid_pixel_length_is_rejected);
+    g_test_add_func("/preview-surface/fit-letterbox",
+                    test_fit_letterboxes_without_distortion);
     g_test_add_func("/preview-surface/async-main-context",
                     test_async_conversion_returns_to_main_context);
     return g_test_run();

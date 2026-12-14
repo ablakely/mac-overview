@@ -45,6 +45,12 @@ void i3_workspace_session_rename_current_async(
 /* Focus a runtime i3 container by its positive con_id. */
 void i3_workspace_session_focus_node_async(struct i3_workspace_session *session,
     gint64 node_id, i3_workspace_command_callback callback, gpointer user_data);
+/* Float a runtime container by its positive con_id. The command is
+ * idempotent when the container is already floating. */
+void i3_workspace_session_float_node_async(struct i3_workspace_session *session,
+    gint64 node_id, i3_workspace_command_callback callback, gpointer user_data);
+void i3_workspace_session_tile_node_async(struct i3_workspace_session *session,
+    gint64 node_id, i3_workspace_command_callback callback, gpointer user_data);
 void i3_workspace_session_move_node_async(struct i3_workspace_session *session,
     gint64 node_id, const gchar *workspace_name,
     i3_workspace_command_callback callback, gpointer user_data);

@@ -6,6 +6,18 @@
 #include <cairo.h>
 #include <gio/gio.h>
 
+struct preview_fit_rect {
+    gdouble x;
+    gdouble y;
+    gdouble width;
+    gdouble height;
+};
+
+/* Center a preview in a positive box without changing its aspect ratio. */
+gboolean preview_surface_fit(gdouble box_width, gdouble box_height,
+                             gdouble image_width, gdouble image_height,
+                             struct preview_fit_rect *fit);
+
 cairo_surface_t *preview_surface_new(
     const struct preview_cache_entry *entry);
 

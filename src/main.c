@@ -19,6 +19,7 @@ struct app_state {
     GtkWidget *move_target;
     GtkWidget *workspace_name;
     GtkWidget *search_entry;
+    gulong row_selected_handler;
     struct i3_workspace_session *session;
     struct i3_tree_node *tree;
     gboolean closed;
@@ -39,6 +40,12 @@ struct app_state {
     double animation_from;
     double animation_to;
     gboolean frame_metrics_enabled;
+    gboolean floating_presentation;
+    gboolean ui_diagnostics;
+    gint64 float_requested_con_id;
+    gboolean float_request_value;
+    gint64 own_con_id;
+    guint32 own_window_id;
     guint frame_update_count;
     guint missed_60hz_deadlines;
     guint frame_interval_count;
@@ -121,6 +128,8 @@ static void node_focus_done(gboolean success, const GError *error,
 static void move_window_clicked(GtkButton *button, gpointer user_data);
 
 #define OVERVIEW_TRANSITION_DURATION_US 180000
+
+static gboolean classic_presentation_requested;
 
 static int compare_frame_interval(const void *left, const void *right)
 {
@@ -373,6 +382,60 @@ static struct i3_tree_node *find_workspace(struct i3_tree_node *node,
         }
     }
     return NULL;
+}
+
+static struct i3_tree_node *find_overview_window(struct i3_tree_node *node,
+                                                 guint depth)
+{
+    if (!node || depth > I3_TREE_MAX_DEPTH) return NULL;
+    if (g_strcmp0(node->type, "con") == 0 && node->window_id != 0U &&
+        g_strcmp0(node->name, "MacOverview") == 0)
+        return node;
+    GPtrArray *arrays[] = {node->nodes, node->floating_nodes};
+    for (guint a = 0; a < G_N_ELEMENTS(arrays); a++) {
+        for (guint i = 0; arrays[a] && i < arrays[a]->len; i++) {
+            struct i3_tree_node *found = find_overview_window(
+                g_ptr_array_index(arrays[a], i), depth + 1U);
+            if (found) return found;
+        }
+    }
+    return NULL;
+}
+
+static gboolean tree_structure_equal(const struct i3_tree_node *left,
+                                     const struct i3_tree_node *right,
+                                     guint depth)
+{
+    if (left == right) return TRUE;
+    if (!left || !right || depth > I3_TREE_MAX_DEPTH ||
+        left->id != right->id || left->window_id != right->window_id ||
+        g_strcmp0(left->type, right->type) != 0 ||
+        g_strcmp0(left->name, right->name) != 0 ||
+        g_strcmp0(left->layout, right->layout) != 0)
+        return FALSE;
+    const GPtrArray *left_arrays[] = {left->nodes, left->floating_nodes};
+    const GPtrArray *right_arrays[] = {right->nodes, right->floating_nodes};
+    for (guint a = 0; a < G_N_ELEMENTS(left_arrays); a++) {
+        guint left_len = left_arrays[a] ? left_arrays[a]->len : 0U;
+        guint right_len = right_arrays[a] ? right_arrays[a]->len : 0U;
+        if (left_len != right_len) return FALSE;
+        for (guint i = 0; i < left_len; i++) {
+            if (!tree_structure_equal(g_ptr_array_index(left_arrays[a], i),
+                    g_ptr_array_index(right_arrays[a], i), depth + 1U))
+                return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static void queue_drawing_areas(GtkWidget *widget)
+{
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child;
+         child = gtk_widget_get_next_sibling(child)) {
+        if (GTK_IS_DRAWING_AREA(child))
+            gtk_widget_queue_draw(child);
+        queue_drawing_areas(child);
+    }
 }
 
 static const gchar *find_node_workspace(const struct i3_tree_node *node,
@@ -918,7 +981,9 @@ static void request_visible_previews(struct app_state *state,
         for (guint n = 0; n < layout->cells->len && requested < 4U; n++) {
             const struct i3_layout_cell *cell = g_ptr_array_index(
                 layout->cells, n);
-            if (!cell->window_id || g_strcmp0(cell->name, "MacOverview") == 0)
+            if (!cell->window_id ||
+                cell->window_id == state->own_window_id ||
+                g_strcmp0(cell->name, "MacOverview") == 0)
                 continue;
             guint64 *generation = preview_generation(state, cell->window_id);
             if (!generation || !*generation) continue;
@@ -1124,6 +1189,9 @@ static void draw_workspace(GtkDrawingArea *drawing, cairo_t *cr, int width,
     gdouble y_scale = MAX(1, height - 16) / 1.0;
     for (guint i = 0; i < layout->cells->len; i++) {
         const struct i3_layout_cell *cell = g_ptr_array_index(layout->cells, i);
+        if (cell->window_id != 0U &&
+            cell->window_id == view->state->own_window_id)
+            continue;
         if (cell->width <= 0 || cell->height <= 0) continue;
         gdouble x = 8 + cell->x * x_scale;
         gdouble y = 8 + cell->y * y_scale;
@@ -1144,13 +1212,23 @@ static void draw_workspace(GtkDrawingArea *drawing, cairo_t *cr, int width,
         if (has_preview) {
             gint image_width = cairo_image_surface_get_width(image->surface);
             gint image_height = cairo_image_surface_get_height(image->surface);
+            /* Keep the captured client aspect ratio inside its i3 cell. The
+             * client can differ from the container rectangle (decorations,
+             * tabbed/stacked layouts, or transient geometry), so scaling each
+             * axis independently makes screenshots look stretched. */
+            gdouble available_width = cell_width - 4;
+            gdouble available_height = cell_height - 4;
+            struct preview_fit_rect fit = {0};
+            if (!preview_surface_fit(available_width, available_height,
+                                     image_width, image_height, &fit))
+                continue;
             cairo_save(cr);
-            cairo_rectangle(cr, x + 2, y + 2, cell_width - 4,
-                            cell_height - 4);
+            cairo_rectangle(cr, x + 2, y + 2, available_width,
+                            available_height);
             cairo_clip(cr);
-            cairo_translate(cr, x + 2, y + 2);
-            cairo_scale(cr, (cell_width - 4) / image_width,
-                        (cell_height - 4) / image_height);
+            cairo_translate(cr, x + 2 + fit.x, y + 2 + fit.y);
+            cairo_scale(cr, fit.width / image_width,
+                        fit.height / image_height);
             cairo_set_source_surface(cr, image->surface, 0, 0);
             cairo_paint(cr);
             cairo_restore(cr);
@@ -1364,6 +1442,111 @@ static void app_state_free(gpointer data)
     g_free(state);
 }
 
+struct float_request_context {
+    GtkWindow *window;
+    gint64 con_id;
+};
+
+static void overview_float_done(gboolean success, const GError *error,
+                                gpointer user_data)
+{
+    struct float_request_context *context = user_data;
+    struct app_state *state = g_object_get_data(G_OBJECT(context->window),
+                                                 "macoverview-state");
+    if (g_getenv("MACOVERVIEW_UI_DIAGNOSTICS"))
+        g_message("presentation command con_id=%" G_GINT64_FORMAT
+                  " floating=%d success=%d", context->con_id,
+                  state ? state->floating_presentation : -1, success);
+    if (state && state->float_requested_con_id == context->con_id) {
+        if (!success) {
+            state->float_requested_con_id = 0;
+            if (!state->closed)
+                set_status(state, error ? error->message :
+                           "i3 could not float the MacOverview window");
+        }
+    }
+    g_object_unref(context->window);
+    g_free(context);
+}
+
+static void ensure_overview_floating(struct app_state *state)
+{
+    if (!state || state->closed || state->own_con_id <= 0 || !state->session ||
+        (state->float_requested_con_id == state->own_con_id &&
+         state->float_request_value == state->floating_presentation))
+        return;
+    struct float_request_context *context = g_try_new0(
+        struct float_request_context, 1);
+    if (!context) return;
+    context->window = g_object_ref(state->window);
+    context->con_id = state->own_con_id;
+    state->float_requested_con_id = state->own_con_id;
+    state->float_request_value = state->floating_presentation;
+    if (state->floating_presentation)
+        i3_workspace_session_float_node_async(state->session, context->con_id,
+            overview_float_done, context);
+    else
+        i3_workspace_session_tile_node_async(state->session, context->con_id,
+            overview_float_done, context);
+}
+
+static const struct i3_workspace *find_workspace_info(
+    const GPtrArray *workspaces, const gchar *name)
+{
+    for (guint i = 0; workspaces && i < workspaces->len; i++) {
+        const struct i3_workspace *workspace = g_ptr_array_index(
+            (GPtrArray *)workspaces, i);
+        if (g_strcmp0(workspace->name, name) == 0) return workspace;
+    }
+    return NULL;
+}
+
+static void refresh_workspace_focus_rows(struct app_state *state,
+                                        const GPtrArray *workspaces)
+{
+    GtkListBoxRow *focused_row = NULL;
+    for (GtkWidget *row = gtk_widget_get_first_child(state->workspace_list);
+         row; row = gtk_widget_get_next_sibling(row)) {
+        const gchar *name = g_object_get_data(G_OBJECT(row), "workspace-name");
+        const struct i3_workspace *workspace = find_workspace_info(workspaces,
+                                                                    name);
+        if (!workspace) continue;
+        gboolean old_focused = GPOINTER_TO_INT(g_object_get_data(
+            G_OBJECT(row), "workspace-focused")) != 0;
+        g_object_set_data(G_OBJECT(row), "workspace-focused",
+                          GINT_TO_POINTER(workspace->focused));
+        GtkWidget *card = gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(row));
+        GtkWidget *label = card ? gtk_widget_get_first_child(card) : NULL;
+        if (GTK_IS_LABEL(label)) {
+            gchar *text = g_strdup_printf("%s%s%s%s",
+                workspace->focused ? "●  " : "○  ",
+                workspace->name ? workspace->name : "(unnamed)",
+                workspace->output && workspace->output[0] ? "    ·    " : "",
+                workspace->output && workspace->output[0]
+                    ? workspace->output : "");
+            if (text && g_strcmp0(gtk_label_get_text(GTK_LABEL(label)), text))
+                gtk_label_set_text(GTK_LABEL(label), text);
+            g_free(text);
+        }
+        if (old_focused != workspace->focused && card && label) {
+            GtkWidget *layout = gtk_widget_get_next_sibling(label);
+            if (GTK_IS_DRAWING_AREA(layout))
+                gtk_widget_queue_draw(layout);
+        }
+        if (workspace->focused) focused_row = GTK_LIST_BOX_ROW(row);
+    }
+    if (!state->row_selected_handler) return;
+    g_signal_handler_block(state->workspace_list,
+                           state->row_selected_handler);
+    if (focused_row)
+        gtk_list_box_select_row(GTK_LIST_BOX(state->workspace_list),
+                                focused_row);
+    else
+        gtk_list_box_unselect_all(GTK_LIST_BOX(state->workspace_list));
+    g_signal_handler_unblock(state->workspace_list,
+                             state->row_selected_handler);
+}
+
 static void snapshot_received(const struct i3_tree_node *tree,
                              const GPtrArray *workspaces, gpointer user_data)
 {
@@ -1374,8 +1557,14 @@ static void snapshot_received(const struct i3_tree_node *tree,
         set_status(state, "Not enough memory to retain the i3 layout.");
         return;
     }
+    gboolean structure_unchanged = state->tree &&
+        tree_structure_equal(state->tree, new_tree, 0U);
     i3_tree_node_free(state->tree);
     state->tree = new_tree;
+    struct i3_tree_node *self = find_overview_window(state->tree, 0U);
+    state->own_con_id = self ? self->id : 0;
+    state->own_window_id = self ? self->window_id : 0U;
+    ensure_overview_floating(state);
 #ifdef HAVE_PREVIEW_PROVIDER
     if (state->preview_cache) {
         update_visible_workspaces(state, workspaces);
@@ -1384,6 +1573,19 @@ static void snapshot_received(const struct i3_tree_node *tree,
         reconcile_damage_watches(state);
     }
 #endif
+    if (structure_unchanged) {
+        if (state->ui_diagnostics)
+            g_message("workspace reconciliation=incremental rows=preserved");
+        refresh_workspace_focus_rows(state, workspaces);
+        queue_drawing_areas(state->workspace_list);
+#ifdef HAVE_PREVIEW_PROVIDER
+        if (state->preview_cache) request_visible_previews(state, workspaces);
+#endif
+        set_status(state, "Connected to i3 · workspace data is current");
+        return;
+    }
+    if (state->ui_diagnostics)
+        g_message("workspace reconciliation=structure-change rows=rebuilt");
     GtkStringList *move_names = gtk_string_list_new(NULL);
     guint default_target = GTK_INVALID_LIST_POSITION;
     for (guint i = 0; i < workspaces->len; i++) {
@@ -1451,6 +1653,9 @@ static void snapshot_received(const struct i3_tree_node *tree,
                 for (guint n = 0; n < count; n++) {
                     const struct i3_layout_cell *cell = g_ptr_array_index(
                         window_layout->cells, n);
+            if (cell->window_id != 0U &&
+                cell->window_id == state->own_window_id)
+                continue;
                     struct node_focus_data *focus = g_try_malloc0(sizeof(*focus));
                     if (!focus) continue;
                     focus->node_id = cell->node_id;
@@ -1837,10 +2042,17 @@ static void activate(GtkApplication *application, gpointer user_data)
     }
     GtkWidget *window = gtk_application_window_new(application);
     gtk_window_set_title(GTK_WINDOW(window), "MacOverview");
-    gtk_window_set_default_size(GTK_WINDOW(window), 680, 520);
+    gtk_window_set_default_size(GTK_WINDOW(window),
+        classic_presentation_requested ? 680 : 1120,
+        classic_presentation_requested ? 520 : 760);
+    gtk_window_set_decorated(GTK_WINDOW(window),
+                             classic_presentation_requested);
 
     struct app_state *state = g_new0(struct app_state, 1);
     state->window = GTK_WINDOW(window);
+    state->floating_presentation = !classic_presentation_requested;
+    state->ui_diagnostics =
+        g_strcmp0(g_getenv("MACOVERVIEW_UI_DIAGNOSTICS"), "1") == 0;
     GtkSettings *settings = gtk_widget_get_settings(window);
     gboolean animations_enabled = TRUE;
     if (settings) g_object_get(settings, "gtk-enable-animations",
@@ -1940,8 +2152,8 @@ static void activate(GtkApplication *application, gpointer user_data)
     state->workspace_list = gtk_list_box_new();
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(state->workspace_list), GTK_SELECTION_SINGLE);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), state->workspace_list);
-    g_signal_connect(state->workspace_list, "row-selected",
-                     G_CALLBACK(workspace_row_selected), state);
+    state->row_selected_handler = g_signal_connect(state->workspace_list,
+        "row-selected", G_CALLBACK(workspace_row_selected), state);
     gtk_list_box_set_filter_func(GTK_LIST_BOX(state->workspace_list),
                                  workspace_row_filter, state, NULL);
     state->search_entry = gtk_search_entry_new();
@@ -1973,11 +2185,16 @@ static int application_command_line(GApplication *application,
     gboolean toggle = FALSE;
     for (gint i = 1; i < argc; i++) {
         if (g_strcmp0(argv[i], "--toggle") == 0) toggle = TRUE;
+        else if (g_strcmp0(argv[i], "--classic") == 0)
+            classic_presentation_requested = TRUE;
+        else if (g_strcmp0(argv[i], "--overlay") == 0)
+            classic_presentation_requested = FALSE;
         else if (g_strcmp0(argv[i], "--help") == 0 ||
                  g_strcmp0(argv[i], "-h") == 0) {
             g_application_command_line_print(command_line,
-                "Usage: mac-overview [--toggle]\n"
-                "Open MacOverview, or toggle it for gesture bindings.\n");
+                "Usage: mac-overview [--toggle] [--classic|--overlay]\n"
+                "Open MacOverview; --classic keeps the tiled manager, while\n"
+                "--overlay uses a floating pointer-first surface.\n");
             g_strfreev(argv);
             return 0;
         } else {
@@ -1991,6 +2208,16 @@ static int application_command_line(GApplication *application,
 
     GList *windows = gtk_application_get_windows(GTK_APPLICATION(application));
     GtkWindow *window = windows ? GTK_WINDOW(windows->data) : NULL;
+    if (window) {
+        struct app_state *state = g_object_get_data(G_OBJECT(window),
+                                                    "macoverview-state");
+        if (state && state->floating_presentation ==
+                classic_presentation_requested) {
+            state->floating_presentation = !classic_presentation_requested;
+            gtk_window_set_decorated(window, !state->floating_presentation);
+            ensure_overview_floating(state);
+        }
+    }
     if (toggle && window && gtk_widget_get_visible(GTK_WIDGET(window))) {
         struct app_state *state = g_object_get_data(G_OBJECT(window),
                                                     "macoverview-state");
@@ -2009,8 +2236,9 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && (g_strcmp0(argv[1], "--help") == 0 ||
                       g_strcmp0(argv[1], "-h") == 0)) {
-        g_print("Usage: mac-overview [--toggle]\n"
-                "Open MacOverview, or toggle it for gesture bindings.\n");
+        g_print("Usage: mac-overview [--toggle] [--classic|--overlay]\n"
+                "Open MacOverview; --classic keeps the tiled manager, while\n"
+                "--overlay uses a floating pointer-first surface.\n");
         return 0;
     }
     GtkApplication *application = gtk_application_new(

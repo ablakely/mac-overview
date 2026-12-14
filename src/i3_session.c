@@ -425,6 +425,60 @@ static void workspace_command_async(struct i3_workspace_session *s,
     g_bytes_unref(command);
 }
 
+static void workspace_node_floating_async(struct i3_workspace_session *s,
+    gint64 node_id, gboolean floating,
+    i3_workspace_command_callback callback, gpointer user_data)
+{
+    if (!callback) return;
+    GError *error = NULL;
+    if (!s || node_id <= 0 || g_atomic_int_get(&s->stopped) ||
+        !s->event_ready || !s->control) {
+        g_set_error_literal(&error, G_IO_ERROR,
+            node_id <= 0 ? G_IO_ERROR_INVALID_ARGUMENT :
+                           G_IO_ERROR_NOT_CONNECTED,
+            "a positive container ID and online i3 session are required");
+    }
+    gchar *command_text = error ? NULL : g_strdup_printf(
+        "[con_id=\"%" G_GINT64_FORMAT "\"] floating %s", node_id,
+        floating ? "enable" : "disable");
+    GBytes *command = command_text
+        ? g_bytes_new_take(command_text, strlen(command_text)) : NULL;
+    if (!command) {
+        callback(FALSE, error, user_data);
+        g_clear_error(&error);
+        return;
+    }
+    struct command_task *task = g_try_malloc0(sizeof(*task));
+    if (!task) {
+        g_bytes_unref(command);
+        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
+                            "unable to allocate i3 float command state");
+        callback(FALSE, error, user_data);
+        g_clear_error(&error);
+        return;
+    }
+    task->session = session_ref(s);
+    task->callback = callback;
+    task->user_data = user_data;
+    gsize length = 0U;
+    const guint8 *bytes = g_bytes_get_data(command, &length);
+    i3_ipc_query_async(s->control, I3_IPC_RUN_COMMAND, bytes, length,
+        s->control_cancel, command_query_done, task);
+    g_bytes_unref(command);
+}
+
+void i3_workspace_session_float_node_async(struct i3_workspace_session *s,
+    gint64 node_id, i3_workspace_command_callback callback, gpointer user_data)
+{
+    workspace_node_floating_async(s, node_id, TRUE, callback, user_data);
+}
+
+void i3_workspace_session_tile_node_async(struct i3_workspace_session *s,
+    gint64 node_id, i3_workspace_command_callback callback, gpointer user_data)
+{
+    workspace_node_floating_async(s, node_id, FALSE, callback, user_data);
+}
+
 void i3_workspace_session_focus_async(struct i3_workspace_session *s,
     const gchar *workspace_name, i3_workspace_command_callback callback,
     gpointer user_data)

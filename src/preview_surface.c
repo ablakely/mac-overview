@@ -5,6 +5,24 @@
 #define PREVIEW_SURFACE_MAX_WIDTH 256U
 #define PREVIEW_SURFACE_MAX_HEIGHT 144U
 
+gboolean preview_surface_fit(gdouble box_width, gdouble box_height,
+                             gdouble image_width, gdouble image_height,
+                             struct preview_fit_rect *fit)
+{
+    if (!fit || !isfinite(box_width) || !isfinite(box_height) ||
+        !isfinite(image_width) || !isfinite(image_height) ||
+        box_width <= 0.0 || box_height <= 0.0 ||
+        image_width <= 0.0 || image_height <= 0.0)
+        return FALSE;
+    gdouble scale = MIN(box_width / image_width, box_height / image_height);
+    fit->width = image_width * scale;
+    fit->height = image_height * scale;
+    fit->x = (box_width - fit->width) / 2.0;
+    fit->y = (box_height - fit->height) / 2.0;
+    return isfinite(fit->width) && isfinite(fit->height) &&
+           isfinite(fit->x) && isfinite(fit->y);
+}
+
 struct preview_surface_task {
     struct preview_cache_entry entry;
 };

@@ -7,7 +7,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 app=$1
-for tool in Xvfb i3 i3-msg python3 timeout dbus-run-session; do
+for tool in Xvfb i3 i3-msg python3 timeout dbus-run-session cc pkg-config; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "missing optional integration-test tool: $tool" >&2
         exit 77
@@ -25,14 +25,17 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/mac-overview-i3-smoke.XXXXXX")
 xvfb_pid=
 i3_pid=
 app_pid=
+fixture_pid=
 clipboard_pid=
 cleanup() {
     [ -z "$clipboard_pid" ] || kill "$clipboard_pid" 2>/dev/null || true
     [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
+    [ -z "$fixture_pid" ] || kill "$fixture_pid" 2>/dev/null || true
     [ -z "$i3_pid" ] || kill "$i3_pid" 2>/dev/null || true
     [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
     [ -z "$clipboard_pid" ] || wait "$clipboard_pid" 2>/dev/null || true
     [ -z "$app_pid" ] || wait "$app_pid" 2>/dev/null || true
+    [ -z "$fixture_pid" ] || wait "$fixture_pid" 2>/dev/null || true
     [ -z "$i3_pid" ] || wait "$i3_pid" 2>/dev/null || true
     [ -z "$xvfb_pid" ] || wait "$xvfb_pid" 2>/dev/null || true
     rm -rf "$tmp"
@@ -78,10 +81,19 @@ while ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
     sleep 0.05
 done
 
+if [ "${MACOVERVIEW_TEST_PRESENTATION:-overlay}" = "classic" ]; then
+    app_presentation=--classic
+    expected_floating=false
+else
+    app_presentation=--overlay
+    expected_floating=true
+fi
+export MACOVERVIEW_EXPECT_FLOATING="$expected_floating"
 env -u I3SOCK DISPLAY="$display" \
     XDG_RUNTIME_DIR="$tmp/runtime" GTK_A11Y=none GTK_USE_PORTAL=0 \
-    GIO_USE_VFS=local GSK_RENDERER=cairo \
-    timeout --signal=TERM --kill-after=2s 20s "$app" \
+    GIO_USE_VFS=local GSK_RENDERER=cairo MACOVERVIEW_UI_DIAGNOSTICS=1 \
+    MACOVERVIEW_EXPECT_FLOATING="$expected_floating" \
+    timeout --signal=TERM --kill-after=2s 20s "$app" "$app_presentation" \
     >"$tmp/app.log" 2>&1 &
 app_pid=$!
 tries=0
@@ -118,6 +130,127 @@ sys.exit(0 if found else 1)
 done
 
 echo "controlled Xvfb+i3 application startup passed"
+tries=0
+while ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+import os
+root = json.load(sys.stdin)
+todo = [(root, False)]
+while todo:
+    node, floating = todo.pop()
+    floating = floating or node.get("type") == "floating_con"
+    props = node.get("window_properties") or {}
+    if props.get("title") == "MacOverview":
+        expected = os.environ.get("MACOVERVIEW_EXPECT_FLOATING") == "true"
+        sys.exit(0 if floating == expected else 1)
+    todo.extend((child, floating) for child in node.get("nodes", []))
+    todo.extend((child, True) for child in node.get("floating_nodes", []))
+sys.exit(1)
+'; do
+    kill -0 "$app_pid" 2>/dev/null || {
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || {
+        echo "MacOverview did not become a floating i3 container" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+if [ "$expected_floating" = true ]; then
+    echo "MacOverview floating presentation passed"
+else
+    echo "MacOverview classic tiled presentation passed"
+fi
+cc tests/x11-fixture-window.c -o "$tmp/focus-fixture" \
+    $(pkg-config --cflags --libs x11)
+DISPLAY=$display "$tmp/focus-fixture" >"$tmp/focus.log" 2>&1 &
+fixture_pid=$!
+tries=0
+while ! DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+root = json.load(sys.stdin)
+todo = [root]
+while todo:
+    node = todo.pop()
+    props = node.get("window_properties") or {}
+    if props.get("title") == "MacOverview focus fixture":
+        sys.exit(0)
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(1)
+'; do
+    kill -0 "$fixture_pid" 2>/dev/null || {
+        cat "$tmp/focus.log" >&2
+        exit 1
+    }
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || {
+        echo "synthetic focus fixture did not appear in i3" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+self_con_id=$(DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_tree | python3 -c '
+import json, sys
+todo = [json.load(sys.stdin)]
+while todo:
+    node = todo.pop()
+    props = node.get("window_properties") or {}
+    if props.get("title") == "MacOverview":
+        print(node["id"])
+        sys.exit(0)
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(1)
+')
+[ -n "$self_con_id" ] || {
+    echo "could not find MacOverview con_id for focus fixture" >&2
+    exit 1
+}
+fixture_con_id=$(DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg -t get_tree | python3 -c '
+import json, sys
+todo = [json.load(sys.stdin)]
+while todo:
+    node = todo.pop()
+    props = node.get("window_properties") or {}
+    if props.get("title") == "MacOverview focus fixture":
+        print(node["id"])
+        sys.exit(0)
+    todo.extend(node.get("nodes", []))
+    todo.extend(node.get("floating_nodes", []))
+sys.exit(1)
+')
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg "[con_id=\"$fixture_con_id\"] focus" >/dev/null
+sleep 0.1
+DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" env -u I3SOCK \
+    i3-msg "[con_id=\"$self_con_id\"] focus" | python3 -c '
+import json, sys
+reply = json.load(sys.stdin)
+sys.exit(0 if reply and reply[0].get("success") else 1)
+' || {
+    echo "i3 rejected focus-only test command" >&2
+    exit 1
+}
+tries=0
+while ! grep -q 'workspace reconciliation=incremental rows=preserved' \
+    "$tmp/app.log"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 40 ] || {
+        echo "i3 focus-only snapshot did not preserve workspace rows" >&2
+        cat "$tmp/app.log" >&2
+        exit 1
+    }
+    sleep 0.05
+done
+echo "focus-only i3 update preserved workspace rows"
 DISPLAY=$display XDG_RUNTIME_DIR="$tmp/runtime" GTK_A11Y=none \
     GTK_USE_PORTAL=0 GIO_USE_VFS=local GSK_RENDERER=cairo \
     "$app" --toggle
