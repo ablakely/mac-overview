@@ -1,5 +1,24 @@
 # MacOverview roadmap
 
+## Restored checkout requalification (2026-12-15)
+
+- Restored the authorized `codex/visible-preview-capture` branch at `cbbdcb3`
+  because no local MacOverview checkout existed. The normal build and complete
+  serial suite pass (10/10). ASan/UBSan and GCC `-fanalyzer -Werror` builds and
+  complete suites also pass (10/10 each).
+- The classic-mode Xvfb+i3 toggle smoke was attempted with scratch directed to
+  the ignored build tree, but exited with the harness's skip code 77 before
+  starting because `Xvfb` is unavailable. No cached Xvfb package, Xephyr, or
+  dummy Xorg driver is available on this host. The active Xorg session was not
+  used. This does not resolve the previously recorded sanitizer/analyzer
+  toggle stall or qualify the UI integration on this checkout host.
+- Owner-reported hover flicker and terminal preview distortion still require a
+  later owner recheck on the accelerated desktop. Do not change the active
+  Xorg, i3, Picom, or Touchégg session.
+- Next: resume the isolated classic/overlay interaction smoke when a disposable
+  Xvfb server is available; continue changes with model/unit coverage that can
+  run here, and keep physical hover, Retina quality, and 60 Hz claims open.
+
 ## Mission and scope
 
 MacOverview is an optional, unprivileged X11 interaction layer inspired by Mission Control and Spaces, initially for i3. **Keep i3, i3.** MacOverview preserves i3's tree, configuration, assignments, keyboard shortcuts and `i3-msg` behavior, and works normally when closed. It is not a replacement window manager, dock, or desktop environment, and should also run on ordinary non-Apple Linux systems.
