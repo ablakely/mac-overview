@@ -1312,6 +1312,78 @@ static void draw_workspace(GtkDrawingArea *drawing, cairo_t *cr, int width,
     i3_layout_free(layout);
 }
 
+static void layout_preview_clicked(GtkGestureClick *gesture, gint n_press,
+                                   gdouble x, gdouble y,
+                                   gpointer user_data)
+{
+    if (n_press != 1) return;
+    struct workspace_view *view = user_data;
+    struct app_state *state = view ? view->state : NULL;
+    if (!state || state->closed || !state->session || !state->tree) return;
+    struct i3_tree_node *workspace = find_workspace(state->tree, view->name, 0U);
+    if (!workspace) return;
+    GtkWidget *widget = gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(gesture));
+    GError *error = NULL;
+    struct i3_layout *layout = i3_layout_build_presentation(workspace,
+        I3_LAYOUT_MAX_CELLS, state->expanded_layouts
+            ? I3_LAYOUT_EXPAND_TABBED_STACKED : I3_LAYOUT_PRESERVE, &error);
+    if (!layout) {
+        set_status(state, error ? error->message :
+                   "Could not select the previewed window.");
+        g_clear_error(&error);
+        return;
+    }
+    gint64 node_id = i3_layout_hit_test(layout, gtk_widget_get_width(widget),
+                                        gtk_widget_get_height(widget), x, y);
+    const struct i3_layout_cell *selected = NULL;
+    for (guint i = 0U; i < layout->cells->len; i++) {
+        const struct i3_layout_cell *cell = g_ptr_array_index(layout->cells, i);
+        if (cell->node_id == node_id) {
+            selected = cell;
+            break;
+        }
+    }
+    if (!selected || selected->node_id <= 0 ||
+        selected->node_id == state->own_con_id ||
+        (state->own_window_id != 0U &&
+         selected->window_id == state->own_window_id)) {
+        i3_layout_free(layout);
+        return;
+    }
+    const gchar *source_workspace = find_node_workspace(state->tree,
+        selected->node_id, NULL, 0U);
+    if (!source_workspace) {
+        i3_layout_free(layout);
+        set_status(state, "The selected window is no longer in the i3 layout.");
+        return;
+    }
+    struct move_context *context = g_try_malloc0(sizeof(*context));
+    if (!context) {
+        i3_layout_free(layout);
+        set_status(state, "Not enough memory to request window focus.");
+        return;
+    }
+    context->window = g_object_ref(state->window);
+    context->target_name = display_name(selected->name);
+    gint64 selected_node_id = selected->node_id;
+    i3_layout_free(layout);
+    if (!context->target_name) {
+        context->target_name = try_strdup("window");
+    }
+    if (!context->target_name) {
+        g_object_unref(context->window);
+        g_free(context);
+        set_status(state, "Not enough memory to describe the selected window.");
+        return;
+    }
+    gchar *message = g_strdup_printf("Focusing %s…", context->target_name);
+    set_status(state, message ? message : "Focusing selected window…");
+    g_free(message);
+    i3_workspace_session_focus_node_async(state->session, selected_node_id,
+                                           node_focus_done, context);
+}
+
 static GdkContentProvider *drag_prepare(GtkDragSource *source, gdouble x,
                                        gdouble y, gpointer user_data)
 {
@@ -1811,6 +1883,14 @@ static GtkWidget *build_workspace_card(struct app_state *state,
             gtk_drag_source_set_actions(source, GDK_ACTION_MOVE);
             g_signal_connect(source, "prepare", G_CALLBACK(drag_prepare), view);
             gtk_widget_add_controller(layout, GTK_EVENT_CONTROLLER(source));
+            GtkGesture *click = gtk_gesture_click_new();
+            gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click),
+                                          GDK_BUTTON_PRIMARY);
+            /* Wait for a completed click; focusing on press would race the
+             * GtkDragSource and close the overview before a drag can start. */
+            g_signal_connect(click, "released",
+                G_CALLBACK(layout_preview_clicked), view);
+            gtk_widget_add_controller(layout, GTK_EVENT_CONTROLLER(click));
         } else {
             g_free(view);
         }

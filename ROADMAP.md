@@ -1,5 +1,20 @@
 # MacOverview roadmap
 
+## Direct preview pointer focus (2026-12-15, local)
+
+- A completed primary click on a workspace miniature now hit-tests the active
+  layout presentation and asynchronously focuses the selected original i3
+  container. The overview closes only after i3 confirms the focus request; a
+  stale target or command error leaves the overview open with a status message.
+- The click handler waits for release so a primary-button drag can still be
+  recognized by GTK's drag source. Self-window containers remain excluded.
+  Expanded tabbed/stacked cells and layout-preserving cells share the same
+  hit-test geometry used for drawing and drag selection.
+- Full builds and all 10 Meson test executables pass in normal, ASan/UBSan, and
+  GCC analyzer configurations. Existing geometry tests cover the selection IDs;
+  the Xvfb UI interaction smoke cannot run because Xvfb is unavailable. Native
+  pointer behavior and physical hover/focus reports remain unqualified.
+
 ## Exposé-style tabbed and stacked preview mode (2026-12-15, local)
 
 - Added an optional `Expand tabbed and stacked windows` control. In this mode,

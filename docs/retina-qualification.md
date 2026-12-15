@@ -1,3 +1,14 @@
+## Direct miniature click-to-focus behavior (2026-12-15)
+
+A completed primary click on a workspace miniature uses the active layout
+presentation's hit-test geometry and requests asynchronous focus for the
+original i3 container ID. The overview dismisses after successful i3 reply and
+remains open on rejection. Focusing occurs on click release so GTK can still
+recognize a drag. Self-window IDs are rejected. The callback compiles in normal,
+ASan/UBSan, and analyzer builds; complete suites pass 10/10 in each. Xvfb is
+unavailable, so the pointer callback and drag/click arbitration have not been
+exercised here. No active desktop was used.
+
 ## Exposé-style tabbed and stacked preview mode (2026-12-15)
 
 The optional `Expand tabbed and stacked windows` control uses a separate i3
