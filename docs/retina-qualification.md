@@ -1,3 +1,19 @@
+## Exposé-style tabbed and stacked preview mode (2026-12-15)
+
+The optional `Expand tabbed and stacked windows` control uses a separate i3
+layout-presentation mode. It divides tabbed/stacked children into preview cells
+and uses those same cells for miniature drag hit-testing. Existing i3 container
+IDs are preserved; the feature does not issue layout commands. Inactive hidden
+windows are never mapped or activated for pixels; a valid cached image is shown
+when available, otherwise the cell is a placeholder.
+
+Synthetic geometry tests cover tabbed and stacked containers, nested splits,
+hit targets, and unchanged source geometry. Focused tests pass 4/4 and complete
+normal, ASan/UBSan, and GCC analyzer suites pass 10/10. The complete application
+builds in all three configurations. The Xvfb UI smoke is currently unavailable
+because Xvfb is not installed on this host. The toggle's rendering and pointer
+behavior, and all physical Retina/Intel claims, remain unqualified.
+
 # Retina, renderer, and Touchégg qualification
 
 The owner has performed an initial usability trial on CrackBook's active

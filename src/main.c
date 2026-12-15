@@ -44,6 +44,7 @@ struct app_state {
     double animation_to;
     gboolean frame_metrics_enabled;
     gboolean floating_presentation;
+    gboolean expanded_layouts;
     gboolean ui_diagnostics;
     gint64 float_requested_con_id;
     gboolean float_request_value;
@@ -145,6 +146,22 @@ static void reconcile_spaces_strip(struct app_state *state,
                                    const GPtrArray *workspaces);
 static void refresh_spaces_filter(struct app_state *state);
 static void workspace_strip_clicked(GtkButton *button, gpointer user_data);
+
+static void expanded_layouts_toggled(GtkToggleButton *button,
+                                    gpointer user_data)
+{
+    struct app_state *state = user_data;
+    if (!state || !state->workspace_list) return;
+    state->expanded_layouts = gtk_toggle_button_get_active(button);
+    for (GtkWidget *row = gtk_widget_get_first_child(state->workspace_list);
+         row; row = gtk_widget_get_next_sibling(row)) {
+        if (!GTK_IS_LIST_BOX_ROW(row)) continue;
+        GtkWidget *card = gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(row));
+        GtkWidget *label = card ? gtk_widget_get_first_child(card) : NULL;
+        GtkWidget *layout = label ? gtk_widget_get_next_sibling(label) : NULL;
+        if (GTK_IS_DRAWING_AREA(layout)) gtk_widget_queue_draw(layout);
+    }
+}
 
 static int compare_frame_interval(const void *left, const void *right)
 {
@@ -1199,8 +1216,9 @@ static void draw_workspace(GtkDrawingArea *drawing, cairo_t *cr, int width,
         return;
     }
     GError *error = NULL;
-    struct i3_layout *layout = i3_layout_build(workspace,
-        I3_LAYOUT_MAX_CELLS, &error);
+    struct i3_layout *layout = i3_layout_build_presentation(workspace,
+        I3_LAYOUT_MAX_CELLS, view->state->expanded_layouts
+            ? I3_LAYOUT_EXPAND_TABBED_STACKED : I3_LAYOUT_PRESERVE, &error);
     if (!layout) {
         cairo_set_source_rgb(cr, foreground, foreground, foreground);
         cairo_move_to(cr, 12, 24);
@@ -1305,8 +1323,9 @@ static GdkContentProvider *drag_prepare(GtkDragSource *source, gdouble x,
     GtkWidget *widget = gtk_event_controller_get_widget(
         GTK_EVENT_CONTROLLER(source));
     GError *error = NULL;
-    struct i3_layout *layout = i3_layout_build(workspace,
-        I3_LAYOUT_MAX_CELLS, &error);
+    struct i3_layout *layout = i3_layout_build_presentation(workspace,
+        I3_LAYOUT_MAX_CELLS, view->state->expanded_layouts
+            ? I3_LAYOUT_EXPAND_TABBED_STACKED : I3_LAYOUT_PRESERVE, &error);
     g_clear_error(&error);
     if (!layout) return NULL;
     gint64 node_id = i3_layout_hit_test(layout, gtk_widget_get_width(widget),
@@ -2433,6 +2452,14 @@ static void activate(GtkApplication *application, gpointer user_data)
     gtk_widget_add_css_class(heading, "title-1");
     gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
     gtk_box_append(GTK_BOX(box), heading);
+
+    GtkWidget *expanded_layouts = gtk_toggle_button_new_with_label(
+        "Expand tabbed and stacked windows");
+    gtk_widget_set_tooltip_text(expanded_layouts,
+        "Show tabbed and stacked windows as separate previews without changing i3 layouts.");
+    g_signal_connect(expanded_layouts, "toggled",
+        G_CALLBACK(expanded_layouts_toggled), state);
+    gtk_box_append(GTK_BOX(box), expanded_layouts);
 
     state->status = gtk_label_new("Starting MacOverview…");
     gtk_label_set_xalign(GTK_LABEL(state->status), 0.0f);

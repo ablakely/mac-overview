@@ -17,6 +17,7 @@ struct layout_builder {
     struct i3_layout *layout;
     GError **error;
     guint max_cells;
+    I3LayoutPresentation presentation;
 };
 
 static void cell_free(gpointer data)
@@ -104,7 +105,7 @@ static gboolean add_cell(struct layout_builder *builder,
 static gboolean visit_node(struct layout_builder *builder,
                            const struct i3_tree_node *node,
                            const gdouble fallback[4], gboolean floating,
-                           guint depth)
+                           gboolean force_fallback, guint depth)
 {
     if (!node) return TRUE;
     if (depth > I3_TREE_MAX_DEPTH) {
@@ -113,7 +114,10 @@ static gboolean visit_node(struct layout_builder *builder,
         return FALSE;
     }
     gdouble area[4];
-    node_geometry(builder, node, fallback, area);
+    if (force_fallback)
+        memcpy(area, fallback, sizeof(area));
+    else
+        node_geometry(builder, node, fallback, area);
     gboolean has_children = (node->nodes && node->nodes->len) ||
                             (node->floating_nodes && node->floating_nodes->len);
     if (!has_children && node != builder->workspace)
@@ -123,10 +127,27 @@ static gboolean visit_node(struct layout_builder *builder,
     gboolean vertical = g_strcmp0(node->layout, "splitv") == 0 ||
         g_strcmp0(node->layout, "stacked") == 0 ||
         g_strcmp0(node->layout, "tabbed") == 0;
+    gboolean expand_group = builder->presentation ==
+            I3_LAYOUT_EXPAND_TABBED_STACKED &&
+        (g_strcmp0(node->layout, "tabbed") == 0 ||
+         g_strcmp0(node->layout, "stacked") == 0) && count > 1U;
+    gboolean child_force_fallback = force_fallback || expand_group;
+    guint grid_columns = 1U;
+    while (expand_group && grid_columns * grid_columns < count)
+        grid_columns++;
+    guint grid_rows = expand_group
+        ? (count + grid_columns - 1U) / grid_columns : 1U;
     for (guint i = 0; i < count; i++) {
         const struct i3_tree_node *child = g_ptr_array_index(node->nodes, i);
         gdouble slot[4] = {area[0], area[1], area[2], area[3]};
-        if (!child->rect.valid) {
+        if (expand_group) {
+            guint column = i % grid_columns;
+            guint row = i / grid_columns;
+            slot[2] = area[2] / grid_columns;
+            slot[3] = area[3] / grid_rows;
+            slot[0] += slot[2] * column;
+            slot[1] += slot[3] * row;
+        } else if (child_force_fallback || !child->rect.valid) {
             if (vertical) {
                 slot[3] = count ? area[3] / count : 0.0;
                 slot[1] += slot[3] * i;
@@ -135,7 +156,8 @@ static gboolean visit_node(struct layout_builder *builder,
                 slot[0] += slot[2] * i;
             }
         }
-        if (!visit_node(builder, child, slot, floating, depth + 1U)) return FALSE;
+        if (!visit_node(builder, child, slot, floating,
+                        child_force_fallback, depth + 1U)) return FALSE;
         if (builder->layout->truncated) return TRUE;
     }
     count = node->floating_nodes ? node->floating_nodes->len : 0U;
@@ -146,7 +168,8 @@ static gboolean visit_node(struct layout_builder *builder,
                            area[2] * 0.4, area[3] * 0.4};
         if (child->rect.valid && builder->workspace->rect.valid)
             memcpy(slot, area, sizeof(slot));
-        if (!visit_node(builder, child, slot, TRUE, depth + 1U)) return FALSE;
+        if (!visit_node(builder, child, slot, TRUE, FALSE,
+                        depth + 1U)) return FALSE;
         if (builder->layout->truncated) return TRUE;
     }
     return TRUE;
@@ -155,8 +178,18 @@ static gboolean visit_node(struct layout_builder *builder,
 struct i3_layout *i3_layout_build(const struct i3_tree_node *workspace,
                                   guint max_cells, GError **error)
 {
+    return i3_layout_build_presentation(workspace, max_cells,
+                                        I3_LAYOUT_PRESERVE, error);
+}
+
+struct i3_layout *i3_layout_build_presentation(
+    const struct i3_tree_node *workspace, guint max_cells,
+    I3LayoutPresentation presentation, GError **error)
+{
     if (!workspace || g_strcmp0(workspace->type, "workspace") != 0 ||
-        max_cells == 0U || max_cells > I3_LAYOUT_MAX_CELLS) {
+        max_cells == 0U || max_cells > I3_LAYOUT_MAX_CELLS ||
+        (presentation != I3_LAYOUT_PRESERVE &&
+         presentation != I3_LAYOUT_EXPAND_TABBED_STACKED)) {
         g_set_error_literal(error, LAYOUT_ERROR, LAYOUT_ERROR_INVALID,
                             "invalid workspace or layout cell limit");
         return NULL;
@@ -174,9 +207,11 @@ struct i3_layout *i3_layout_build(const struct i3_tree_node *workspace,
                             "unable to allocate i3 layout cells");
         return NULL;
     }
-    struct layout_builder builder = {workspace, layout, error, max_cells};
+    struct layout_builder builder = {
+        workspace, layout, error, max_cells, presentation
+    };
     const gdouble full[4] = {0.0, 0.0, 1.0, 1.0};
-    if (!visit_node(&builder, workspace, full, FALSE, 0)) {
+    if (!visit_node(&builder, workspace, full, FALSE, FALSE, 0)) {
         i3_layout_free(layout);
         return NULL;
     }

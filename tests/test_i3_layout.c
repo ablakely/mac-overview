@@ -120,6 +120,73 @@ static void test_cell_limit_and_invalid_input(void)
     i3_tree_node_free(workspace);
 }
 
+static void test_expand_tabbed_and_stacked_previews(void)
+{
+    const gchar *formats[] = {"tabbed", "stacked"};
+    for (guint n = 0U; n < G_N_ELEMENTS(formats); n++) {
+        gchar *json = g_strdup_printf(
+            "{\"id\":70,\"type\":\"workspace\",\"name\":\"7: apps\","
+            "\"rect\":{\"x\":0,\"y\":0,\"width\":800,\"height\":400},"
+            "\"nodes\":[{\"id\":71,\"type\":\"con\",\"layout\":\"%s\","
+            "\"rect\":{\"x\":0,\"y\":0,\"width\":800,\"height\":400},"
+            "\"nodes\":[{\"id\":72,\"type\":\"con\",\"layout\":\"splitv\","
+            "\"rect\":{\"x\":0,\"y\":0,\"width\":800,\"height\":400},"
+            "\"nodes\":[{\"id\":73,\"type\":\"con\",\"name\":\"terminal A\","
+            "\"window\":1001,\"rect\":{\"x\":0,\"y\":0,\"width\":800,\"height\":400}},"
+            "{\"id\":74,\"type\":\"con\",\"name\":\"terminal B\","
+            "\"window\":1002,\"rect\":{\"x\":0,\"y\":0,\"width\":800,\"height\":400}}]},"
+            "{\"id\":75,\"type\":\"con\",\"name\":\"browser\",\"window\":1003,"
+            "\"rect\":{\"x\":0,\"y\":0,\"width\":800,\"height\":400}}]}]}",
+            formats[n]);
+        struct i3_tree_node *workspace = parse_workspace(json);
+        g_free(json);
+        GError *error = NULL;
+        struct i3_layout *preserved = i3_layout_build_presentation(workspace,
+            I3_LAYOUT_MAX_CELLS, I3_LAYOUT_PRESERVE, &error);
+        g_assert_no_error(error);
+        g_assert_nonnull(preserved);
+        struct i3_layout *expanded = i3_layout_build_presentation(workspace,
+            I3_LAYOUT_MAX_CELLS, I3_LAYOUT_EXPAND_TABBED_STACKED, &error);
+        g_assert_no_error(error);
+        g_assert_nonnull(expanded);
+        g_assert_cmpuint(preserved->cells->len, ==, 3U);
+        g_assert_cmpuint(expanded->cells->len, ==, 3U);
+
+        const struct i3_layout_cell *old_a = g_ptr_array_index(
+            preserved->cells, 0U);
+        const struct i3_layout_cell *old_b = g_ptr_array_index(
+            preserved->cells, 1U);
+        assert_near(old_a->x, old_b->x);
+        assert_near(old_a->y, old_b->y);
+        const struct i3_layout_cell *a = g_ptr_array_index(expanded->cells, 0U);
+        const struct i3_layout_cell *b = g_ptr_array_index(expanded->cells, 1U);
+        const struct i3_layout_cell *browser = g_ptr_array_index(
+            expanded->cells, 2U);
+        assert_near(a->x, 0.0); assert_near(a->y, 0.0);
+        assert_near(a->width, 0.5); assert_near(a->height, 0.5);
+        assert_near(b->x, 0.0); assert_near(b->y, 0.5);
+        assert_near(b->width, 0.5); assert_near(b->height, 0.5);
+        assert_near(browser->x, 0.5); assert_near(browser->y, 0.0);
+        assert_near(browser->width, 0.5); assert_near(browser->height, 1.0);
+        g_assert_cmpuint(a->window_id, ==, 1001U);
+        g_assert_cmpuint(b->window_id, ==, 1002U);
+        g_assert_cmpuint(browser->window_id, ==, 1003U);
+        g_assert_cmpint(i3_layout_hit_test(expanded, 420, 210,
+            8.0 + 0.25 * 404.0, 8.0 + 0.25 * 194.0), ==, 73);
+        g_assert_cmpint(i3_layout_hit_test(expanded, 420, 210,
+            8.0 + 0.25 * 404.0, 8.0 + 0.75 * 194.0), ==, 74);
+        /* Rendering mode must not rewrite source i3 geometry. */
+        const struct i3_tree_node *tab = g_ptr_array_index(workspace->nodes, 0U);
+        const struct i3_tree_node *split = g_ptr_array_index(tab->nodes, 0U);
+        const struct i3_tree_node *terminal = g_ptr_array_index(split->nodes, 0U);
+        g_assert_cmpint(terminal->rect.x, ==, 0);
+        g_assert_cmpuint(terminal->rect.width, ==, 800U);
+        i3_layout_free(expanded);
+        i3_layout_free(preserved);
+        i3_tree_node_free(workspace);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -128,5 +195,7 @@ int main(int argc, char **argv)
     g_test_add_func("/i3-layout/fallback-and-clipping",
                     test_equal_slot_fallback_and_clipping);
     g_test_add_func("/i3-layout/limits-and-invalid", test_cell_limit_and_invalid_input);
+    g_test_add_func("/i3-layout/expanded-tabbed-stacked",
+                    test_expand_tabbed_and_stacked_previews);
     return g_test_run();
 }

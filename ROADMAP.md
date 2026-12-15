@@ -1,5 +1,24 @@
 # MacOverview roadmap
 
+## Exposé-style tabbed and stacked preview mode (2026-12-15, local)
+
+- Added an optional `Expand tabbed and stacked windows` control. In this mode,
+  children of i3 tabbed/stacked containers receive separate preview cells in a
+  compact grid. Nested splits are laid out inside their expanded parent cell.
+  The default layout-preserving mode remains unchanged.
+- Click and drag hit-testing uses the same expanded geometry, so selection still
+  targets the original i3 container IDs. The renderer does not edit the i3 tree,
+  activate hidden children, or capture them by switching workspaces; unavailable
+  inactive-window images remain cached or placeholders.
+- Synthetic layout tests cover tabbed and stacked parents, nested split children,
+  unique hit targets, and source-tree immutability. Focused tests pass 4/4 and
+  complete suites pass 10/10 in normal, ASan/UBSan, and GCC analyzer builds. The
+  application compiles in all three configurations. The isolated Xvfb+i3 smoke
+  returned skip 77 because Xvfb is unavailable.
+- No active Xorg/i3/Picom/Touchégg session was used. The new GTK toggle and its
+  visual behavior remain unqualified until a disposable X server is available;
+  physical hover and preview quality remain owner-recheck items.
+
 ## Restored checkout requalification (2026-12-15)
 
 - Restored the authorized `codex/visible-preview-capture` branch at `cbbdcb3`

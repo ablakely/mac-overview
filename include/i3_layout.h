@@ -22,9 +22,19 @@ struct i3_layout {
     gboolean truncated;
 };
 
+typedef enum {
+    I3_LAYOUT_PRESERVE,
+    I3_LAYOUT_EXPAND_TABBED_STACKED
+} I3LayoutPresentation;
+
 /* Return normalized [0,1] leaf rectangles for a workspace's i3 tree. */
 struct i3_layout *i3_layout_build(const struct i3_tree_node *workspace,
                                   guint max_cells, GError **error);
+/* Expand tabbed/stacked children into independent preview cells without
+ * modifying the i3 tree or mapping hidden windows. */
+struct i3_layout *i3_layout_build_presentation(
+    const struct i3_tree_node *workspace, guint max_cells,
+    I3LayoutPresentation presentation, GError **error);
 /* Count miniature leaves except an optionally excluded X window ID. A zero
  * excluded ID retains all cells. */
 guint i3_layout_count_except_window(const struct i3_layout *layout,
