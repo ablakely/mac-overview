@@ -19,11 +19,11 @@
   disposable Xvfb server is available; keep physical hover, Retina quality,
   Touchégg recognition and 60 Hz claims open.
 
-## Horizontal Spaces navigation strip (2026-12-15)
+## Output-grouped Spaces navigation strip (2026-12-15)
 
-- Added a horizontally scrolling Spaces row above the workspace previews. Each
-  button displays workspace focus and its i3 output, and selecting a button
-  calls the existing asynchronous i3 workspace-focus path. The existing
+- Added a horizontally scrolling Spaces strip above the workspace previews,
+  grouped into panels by i3 output. Selecting a workspace button calls the
+  existing asynchronous i3 workspace-focus path. The existing
   layout-preserving preview cards and classic mode remain available.
 - Buttons are keyed by workspace name and retained across unrelated i3 tree
   updates; labels, focus styling, and order are reconciled in place. Removed
@@ -32,13 +32,16 @@
 - The existing case-insensitive workspace/window search now filters the strip
   as well as the preview cards, using the same bounded per-workspace text model.
   Reconciliation refreshes each button's search text without replacing the
-  button instance.
+  button instance. Clearing search keeps buttons visible even when i3 has not
+  supplied a matching tree node, so workspace navigation does not depend on
+  preview data.
 - Normal, ASan/UBSan, and GCC analyzer builds and complete suites pass 10/10
   each. The isolated Xvfb+i3 smoke exits with skip code 77 because Xvfb is
   unavailable on this host. The strip's real pointer interaction and screen
   presentation are therefore compile-qualified, not visually qualified.
-- This first strip identifies output on each item but does not yet provide
-  separate monitor-specific overview surfaces or cross-monitor movement.
+- Output groups and buttons are retained by output/name across snapshots,
+  including moving a workspace between outputs. This does not yet provide
+  separate monitor-specific overview surfaces or cross-monitor window movement.
   Owner-reported physical hover flicker and terminal preview quality remain
   unverified; the active desktop was not used.
 

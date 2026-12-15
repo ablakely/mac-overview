@@ -18,6 +18,7 @@ struct app_state {
     GtkWidget *workspace_list;
     GtkWidget *spaces_strip;
     GHashTable *spaces_buttons;
+    GHashTable *spaces_groups;
     GtkWidget *move_target;
     GtkWidget *workspace_name;
     GtkWidget *search_entry;
@@ -68,6 +69,13 @@ struct app_state {
     guint64 next_preview_generation;
     guint outstanding_previews;
 #endif
+};
+
+struct spaces_group {
+    GtkWidget *frame;
+    GtkWidget *button_row;
+    GtkWidget *previous_button;
+    gboolean seen;
 };
 
 struct workspace_view {
@@ -300,6 +308,8 @@ static void clear_workspace_list(struct app_state *state)
         gtk_box_remove(GTK_BOX(state->spaces_strip), child);
     if (state->spaces_buttons)
         g_hash_table_remove_all(state->spaces_buttons);
+    if (state->spaces_groups)
+        g_hash_table_remove_all(state->spaces_groups);
 }
 
 static gboolean workspace_row_filter(GtkListBoxRow *row, gpointer user_data)
@@ -1420,6 +1430,7 @@ static void app_state_free(gpointer data)
                                     state->input_after_paint_handler);
     g_clear_object(&state->input_frame_clock);
     g_clear_pointer(&state->spaces_buttons, g_hash_table_unref);
+    g_clear_pointer(&state->spaces_groups, g_hash_table_unref);
     i3_tree_node_free(state->tree);
 #ifdef HAVE_PREVIEW_PROVIDER
     if (state->damage_source) {
@@ -1564,26 +1575,83 @@ static void refresh_workspace_focus_rows(struct app_state *state,
 static void reconcile_spaces_strip(struct app_state *state,
                                    const GPtrArray *workspaces)
 {
-    if (!state || !state->spaces_strip || !state->spaces_buttons)
+    if (!state || !state->spaces_strip || !state->spaces_buttons ||
+        !state->spaces_groups)
         return;
-    for (GtkWidget *button = gtk_widget_get_first_child(state->spaces_strip);
-         button;) {
-        GtkWidget *next = gtk_widget_get_next_sibling(button);
-        const gchar *name = g_object_get_data(G_OBJECT(button),
-                                               "workspace-name");
-        if (!find_workspace_info(workspaces, name)) {
-            g_hash_table_remove(state->spaces_buttons, name);
-            gtk_box_remove(GTK_BOX(state->spaces_strip), button);
-        }
-        button = next;
-    }
 
-    GtkWidget *previous = NULL;
+    GHashTable *current_outputs = g_hash_table_new_full(g_str_hash,
+        g_str_equal, g_free, NULL);
     for (guint i = 0; workspaces && i < workspaces->len; i++) {
         const struct i3_workspace *workspace = g_ptr_array_index(
             (GPtrArray *)workspaces, i);
         if (!workspace->name || !*workspace->name)
             continue;
+        const gchar *output = workspace->output && workspace->output[0]
+            ? workspace->output : "Unassigned";
+        g_hash_table_add(current_outputs, g_strdup(output));
+    }
+
+    GHashTableIter button_iter;
+    gpointer key = NULL;
+    gpointer value = NULL;
+    g_hash_table_iter_init(&button_iter, state->spaces_buttons);
+    while (g_hash_table_iter_next(&button_iter, &key, &value)) {
+        if (find_workspace_info(workspaces, key))
+            continue;
+        GtkWidget *button = value;
+        GtkWidget *parent = gtk_widget_get_parent(button);
+        if (parent && GTK_IS_BOX(parent))
+            gtk_box_remove(GTK_BOX(parent), button);
+        g_hash_table_iter_remove(&button_iter);
+    }
+
+    GHashTableIter group_iter;
+    g_hash_table_iter_init(&group_iter, state->spaces_groups);
+    while (g_hash_table_iter_next(&group_iter, NULL, &value)) {
+        struct spaces_group *group = value;
+        group->previous_button = NULL;
+        group->seen = FALSE;
+    }
+
+    GtkWidget *previous_group = NULL;
+    for (guint i = 0; workspaces && i < workspaces->len; i++) {
+        const struct i3_workspace *workspace = g_ptr_array_index(
+            (GPtrArray *)workspaces, i);
+        if (!workspace->name || !*workspace->name)
+            continue;
+        const gchar *output = workspace->output && workspace->output[0]
+            ? workspace->output : "Unassigned";
+        struct spaces_group *group = g_hash_table_lookup(
+            state->spaces_groups, output);
+        if (!group) {
+            group = g_new0(struct spaces_group, 1);
+            group->frame = gtk_frame_new(NULL);
+            GtkWidget *contents = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+            GtkWidget *heading = gtk_label_new(output);
+            gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
+            gtk_widget_add_css_class(heading, "heading");
+            gtk_widget_set_margin_start(heading, 6);
+            group->button_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+            gtk_box_append(GTK_BOX(contents), heading);
+            gtk_box_append(GTK_BOX(contents), group->button_row);
+            gtk_frame_set_child(GTK_FRAME(group->frame), contents);
+            gtk_widget_add_css_class(group->frame, "card");
+            gtk_box_append(GTK_BOX(state->spaces_strip), group->frame);
+            g_hash_table_insert(state->spaces_groups, g_strdup(output), group);
+        }
+        GtkWidget *heading = gtk_widget_get_first_child(
+            gtk_frame_get_child(GTK_FRAME(group->frame)));
+        if (GTK_IS_LABEL(heading) &&
+            g_strcmp0(gtk_label_get_text(GTK_LABEL(heading)), output) != 0)
+            gtk_label_set_text(GTK_LABEL(heading), output);
+        if (!group->seen) {
+            if (gtk_widget_get_prev_sibling(group->frame) != previous_group)
+                gtk_box_reorder_child_after(GTK_BOX(state->spaces_strip),
+                    group->frame, previous_group);
+            group->seen = TRUE;
+            previous_group = group->frame;
+        }
+
         GtkWidget *button = g_hash_table_lookup(state->spaces_buttons,
                                                 workspace->name);
         if (!button) {
@@ -1593,9 +1661,16 @@ static void reconcile_spaces_strip(struct app_state *state,
                                    g_strdup(workspace->name), g_free);
             g_signal_connect(button, "clicked",
                 G_CALLBACK(workspace_strip_clicked), state);
-            gtk_box_append(GTK_BOX(state->spaces_strip), button);
             g_hash_table_insert(state->spaces_buttons,
                 g_strdup(workspace->name), button);
+        }
+        GtkWidget *old_parent = gtk_widget_get_parent(button);
+        if (old_parent != group->button_row) {
+            g_object_ref(button);
+            if (old_parent && GTK_IS_BOX(old_parent))
+                gtk_box_remove(GTK_BOX(old_parent), button);
+            gtk_box_append(GTK_BOX(group->button_row), button);
+            g_object_unref(button);
         }
         struct i3_tree_node *workspace_node = find_workspace(state->tree,
             workspace->name, 0U);
@@ -1623,11 +1698,21 @@ static void reconcile_spaces_strip(struct app_state *state,
         if (tooltip)
             gtk_widget_set_tooltip_text(button, tooltip);
         g_free(tooltip);
-        if (gtk_widget_get_prev_sibling(button) != previous)
-            gtk_box_reorder_child_after(GTK_BOX(state->spaces_strip), button,
-                                        previous);
-        previous = button;
+        if (gtk_widget_get_prev_sibling(button) != group->previous_button)
+            gtk_box_reorder_child_after(GTK_BOX(group->button_row), button,
+                                        group->previous_button);
+        group->previous_button = button;
     }
+
+    g_hash_table_iter_init(&group_iter, state->spaces_groups);
+    while (g_hash_table_iter_next(&group_iter, &key, &value)) {
+        if (g_hash_table_contains(current_outputs, key))
+            continue;
+        struct spaces_group *group = value;
+        gtk_box_remove(GTK_BOX(state->spaces_strip), group->frame);
+        g_hash_table_iter_remove(&group_iter);
+    }
+    g_hash_table_unref(current_outputs);
     refresh_spaces_filter(state);
 }
 
@@ -1637,12 +1722,26 @@ static void refresh_spaces_filter(struct app_state *state)
         return;
     const gchar *query = gtk_editable_get_text(
         GTK_EDITABLE(state->search_entry));
-    for (GtkWidget *button = gtk_widget_get_first_child(state->spaces_strip);
-         button; button = gtk_widget_get_next_sibling(button)) {
+    const gboolean query_empty = !query || !query[0];
+    GHashTableIter button_iter;
+    gpointer value = NULL;
+    g_hash_table_iter_init(&button_iter, state->spaces_buttons);
+    while (g_hash_table_iter_next(&button_iter, NULL, &value)) {
+        GtkWidget *button = value;
         const gchar *search_text = g_object_get_data(G_OBJECT(button),
-            "workspace-search-text");
-        gtk_widget_set_visible(button,
-            search_text && i3_search_text_matches(search_text, query));
+                                                      "workspace-search-text");
+        gtk_widget_set_visible(button, query_empty || (search_text &&
+            i3_search_text_matches(search_text, query)));
+    }
+    GHashTableIter group_iter;
+    g_hash_table_iter_init(&group_iter, state->spaces_groups);
+    while (g_hash_table_iter_next(&group_iter, NULL, &value)) {
+        struct spaces_group *group = value;
+        gboolean any_visible = FALSE;
+        for (GtkWidget *button = gtk_widget_get_first_child(group->button_row);
+             button; button = gtk_widget_get_next_sibling(button))
+            any_visible |= gtk_widget_get_visible(button);
+        gtk_widget_set_visible(group->frame, any_visible);
     }
 }
 
@@ -2256,6 +2355,8 @@ static void activate(GtkApplication *application, gpointer user_data)
     state->window = GTK_WINDOW(window);
     state->spaces_buttons = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                    g_free, NULL);
+    state->spaces_groups = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                  g_free, g_free);
     state->floating_presentation = !classic_presentation_requested;
     state->ui_diagnostics =
         g_strcmp0(g_getenv("MACOVERVIEW_UI_DIAGNOSTICS"), "1") == 0;
