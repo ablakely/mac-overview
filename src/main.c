@@ -1581,6 +1581,9 @@ static void reconcile_spaces_strip(struct app_state *state,
 
     GHashTable *current_outputs = g_hash_table_new_full(g_str_hash,
         g_str_equal, g_free, NULL);
+    guint groups_created = 0U;
+    guint buttons_created = 0U;
+    guint buttons_retained = 0U;
     for (guint i = 0; workspaces && i < workspaces->len; i++) {
         const struct i3_workspace *workspace = g_ptr_array_index(
             (GPtrArray *)workspaces, i);
@@ -1624,6 +1627,7 @@ static void reconcile_spaces_strip(struct app_state *state,
         struct spaces_group *group = g_hash_table_lookup(
             state->spaces_groups, output);
         if (!group) {
+            groups_created++;
             group = g_new0(struct spaces_group, 1);
             group->frame = gtk_frame_new(NULL);
             GtkWidget *contents = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
@@ -1655,6 +1659,7 @@ static void reconcile_spaces_strip(struct app_state *state,
         GtkWidget *button = g_hash_table_lookup(state->spaces_buttons,
                                                 workspace->name);
         if (!button) {
+            buttons_created++;
             button = gtk_button_new();
             gtk_widget_add_css_class(button, "pill");
             g_object_set_data_full(G_OBJECT(button), "workspace-name",
@@ -1663,7 +1668,8 @@ static void reconcile_spaces_strip(struct app_state *state,
                 G_CALLBACK(workspace_strip_clicked), state);
             g_hash_table_insert(state->spaces_buttons,
                 g_strdup(workspace->name), button);
-        }
+        } else
+            buttons_retained++;
         GtkWidget *old_parent = gtk_widget_get_parent(button);
         if (old_parent != group->button_row) {
             g_object_ref(button);
@@ -1713,6 +1719,12 @@ static void reconcile_spaces_strip(struct app_state *state,
         g_hash_table_iter_remove(&group_iter);
     }
     g_hash_table_unref(current_outputs);
+    if (state->ui_diagnostics)
+        g_message("Spaces reconciliation outputs=%u output-panels-created=%u "
+                  "buttons=%u buttons-created=%u buttons-retained=%u",
+            g_hash_table_size(state->spaces_groups), groups_created,
+            g_hash_table_size(state->spaces_buttons), buttons_created,
+            buttons_retained);
     refresh_spaces_filter(state);
 }
 

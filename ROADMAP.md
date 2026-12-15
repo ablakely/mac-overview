@@ -45,6 +45,30 @@
   Owner-reported physical hover flicker and terminal preview quality remain
   unverified; the active desktop was not used.
 
+## Output-grouped Spaces reconciliation smoke (2026-12-15)
+
+- Added an opt-in reconciliation diagnostic and a private Broadway/fake-i3
+  smoke that supplies three workspaces on two outputs, then delivers a focus
+  update on one output. The smoke asserts both output panels and all three
+  workspace buttons are created from the initial snapshot, and the next
+  snapshot creates no new panels or buttons while retaining the existing
+  widgets.
+- Corrected the fake tree fixture to model i3 visibility per output. The
+  non-focused workspace on `eDP-1` is hidden while `3:tools` remains visible
+  on `DP-1`; global focus does not incorrectly hide another output's active
+  workspace.
+- The Broadway smoke passes in normal, ASan/UBSan, and GCC analyzer builds.
+  Complete Meson suites pass 10/10 in normal, ASan/UBSan, and GCC analyzer
+  builds. Script syntax checks and `git diff --check` pass. The test uses a
+  private session bus, loopback-only Broadway server, private synthetic i3
+  socket, and a nonexistent X display; it does not exercise X11, Picom, mouse
+  interaction, or Retina/Intel frame pacing.
+- This proves widget retention for the tested focus snapshot transition; it
+  does not establish that the owner's reported hover flicker is fixed. Next:
+  qualify pointer interaction and classic/overlay transitions on disposable
+  Xvfb when available, then revisit the physical hover and preview reports
+  only with the owner. No active desktop session was used.
+
 ## Mission and scope
 
 MacOverview is an optional, unprivileged X11 interaction layer inspired by Mission Control and Spaces, initially for i3. **Keep i3, i3.** MacOverview preserves i3's tree, configuration, assignments, keyboard shortcuts and `i3-msg` behavior, and works normally when closed. It is not a replacement window manager, dock, or desktop environment, and should also run on ordinary non-Apple Linux systems.
