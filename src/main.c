@@ -16,6 +16,8 @@ struct app_state {
     GtkWindow *window;
     GtkWidget *status;
     GtkWidget *workspace_list;
+    GtkWidget *spaces_strip;
+    GHashTable *spaces_buttons;
     GtkWidget *move_target;
     GtkWidget *workspace_name;
     GtkWidget *search_entry;
@@ -130,6 +132,10 @@ static void move_window_clicked(GtkButton *button, gpointer user_data);
 #define OVERVIEW_TRANSITION_DURATION_US 180000
 
 static gboolean classic_presentation_requested;
+
+static void reconcile_spaces_strip(struct app_state *state,
+                                   const GPtrArray *workspaces);
+static void workspace_strip_clicked(GtkButton *button, gpointer user_data);
 
 static int compare_frame_interval(const void *left, const void *right)
 {
@@ -288,6 +294,11 @@ static void clear_workspace_list(struct app_state *state)
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(state->workspace_list)) != NULL)
         gtk_list_box_remove(GTK_LIST_BOX(state->workspace_list), child);
+    while (state->spaces_strip &&
+           (child = gtk_widget_get_first_child(state->spaces_strip)) != NULL)
+        gtk_box_remove(GTK_BOX(state->spaces_strip), child);
+    if (state->spaces_buttons)
+        g_hash_table_remove_all(state->spaces_buttons);
 }
 
 static gboolean workspace_row_filter(GtkListBoxRow *row, gpointer user_data)
@@ -1406,6 +1417,7 @@ static void app_state_free(gpointer data)
         g_signal_handler_disconnect(state->input_frame_clock,
                                     state->input_after_paint_handler);
     g_clear_object(&state->input_frame_clock);
+    g_clear_pointer(&state->spaces_buttons, g_hash_table_unref);
     i3_tree_node_free(state->tree);
 #ifdef HAVE_PREVIEW_PROVIDER
     if (state->damage_source) {
@@ -1545,6 +1557,71 @@ static void refresh_workspace_focus_rows(struct app_state *state,
         gtk_list_box_unselect_all(GTK_LIST_BOX(state->workspace_list));
     g_signal_handler_unblock(state->workspace_list,
                              state->row_selected_handler);
+}
+
+static void reconcile_spaces_strip(struct app_state *state,
+                                   const GPtrArray *workspaces)
+{
+    if (!state || !state->spaces_strip || !state->spaces_buttons)
+        return;
+    for (GtkWidget *button = gtk_widget_get_first_child(state->spaces_strip);
+         button;) {
+        GtkWidget *next = gtk_widget_get_next_sibling(button);
+        const gchar *name = g_object_get_data(G_OBJECT(button),
+                                               "workspace-name");
+        if (!find_workspace_info(workspaces, name)) {
+            g_hash_table_remove(state->spaces_buttons, name);
+            gtk_box_remove(GTK_BOX(state->spaces_strip), button);
+        }
+        button = next;
+    }
+
+    GtkWidget *previous = NULL;
+    for (guint i = 0; workspaces && i < workspaces->len; i++) {
+        const struct i3_workspace *workspace = g_ptr_array_index(
+            (GPtrArray *)workspaces, i);
+        if (!workspace->name || !*workspace->name)
+            continue;
+        GtkWidget *button = g_hash_table_lookup(state->spaces_buttons,
+                                                workspace->name);
+        if (!button) {
+            button = gtk_button_new();
+            gtk_widget_add_css_class(button, "pill");
+            g_object_set_data_full(G_OBJECT(button), "workspace-name",
+                                   g_strdup(workspace->name), g_free);
+            g_signal_connect(button, "clicked",
+                G_CALLBACK(workspace_strip_clicked), state);
+            gtk_box_append(GTK_BOX(state->spaces_strip), button);
+            g_hash_table_insert(state->spaces_buttons,
+                g_strdup(workspace->name), button);
+        }
+        gchar *label = g_strdup_printf("%s  %s%s%s",
+            workspace->focused ? "●" : "○", workspace->name,
+            workspace->output && workspace->output[0] ? "  ·  " : "",
+            workspace->output && workspace->output[0]
+                ? workspace->output : "");
+        gtk_button_set_label(GTK_BUTTON(button), label ? label :
+                             workspace->name);
+        g_free(label);
+        if (workspace->focused)
+            gtk_widget_add_css_class(button, "suggested-action");
+        else
+            gtk_widget_remove_css_class(button, "suggested-action");
+        g_object_set_data(G_OBJECT(button), "workspace-focused",
+                          GINT_TO_POINTER(workspace->focused));
+        gchar *tooltip = g_strdup_printf("Switch to %s%s%s",
+            workspace->name,
+            workspace->output && workspace->output[0] ? " on " : "",
+            workspace->output && workspace->output[0]
+                ? workspace->output : "");
+        if (tooltip)
+            gtk_widget_set_tooltip_text(button, tooltip);
+        g_free(tooltip);
+        if (gtk_widget_get_prev_sibling(button) != previous)
+            gtk_box_reorder_child_after(GTK_BOX(state->spaces_strip), button,
+                                        previous);
+        previous = button;
+    }
 }
 
 static GtkWidget *build_workspace_card(struct app_state *state,
@@ -1701,6 +1778,7 @@ static void snapshot_received(const struct i3_tree_node *tree,
     state->own_con_id = self ? self->id : 0;
     state->own_window_id = self ? self->window_id : 0U;
     ensure_overview_floating(state);
+    reconcile_spaces_strip(state, workspaces);
 #ifdef HAVE_PREVIEW_PROVIDER
     if (state->preview_cache) {
         update_visible_workspaces(state, workspaces);
@@ -2012,24 +2090,20 @@ static void workspace_focus_done(gboolean success, const GError *error,
     g_free(context);
 }
 
-static void workspace_row_selected(GtkListBox *list, GtkListBoxRow *row,
-                                   gpointer user_data)
+static void focus_workspace(struct app_state *state, const gchar *name)
 {
-    (void)list;
-    struct app_state *state = user_data;
-    if (!row || GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row),
-                                                  "workspace-focused"))) return;
-    const gchar *name = g_object_get_data(G_OBJECT(row), "workspace-name");
-    if (!name || !state->session) return;
-    if (state->ui_diagnostics)
-        g_message("workspace row-selected name=\"%s\"", name);
+    if (!state || !state->session || !name || !*name) {
+        if (state && !state->session)
+            set_status(state, "i3 is not connected.");
+        return;
+    }
     struct focus_context *context = g_try_malloc0(sizeof(*context));
     if (!context) {
         set_status(state, "Not enough memory to request workspace focus.");
         return;
     }
     context->window = g_object_ref(state->window);
-    context->workspace_name = g_strdup(name);
+    context->workspace_name = try_strdup(name);
     if (!context->workspace_name) {
         g_object_unref(context->window);
         g_free(context);
@@ -2041,6 +2115,30 @@ static void workspace_row_selected(GtkListBox *list, GtkListBoxRow *row,
     g_free(message);
     i3_workspace_session_focus_async(state->session, context->workspace_name,
                                      workspace_focus_done, context);
+}
+
+static void workspace_strip_clicked(GtkButton *button, gpointer user_data)
+{
+    struct app_state *state = user_data;
+    const gchar *name = g_object_get_data(G_OBJECT(button), "workspace-name");
+    if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button),
+                                          "workspace-focused")))
+        return;
+    focus_workspace(state, name);
+}
+
+static void workspace_row_selected(GtkListBox *list, GtkListBoxRow *row,
+                                   gpointer user_data)
+{
+    (void)list;
+    struct app_state *state = user_data;
+    if (!row || GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row),
+                                                  "workspace-focused"))) return;
+    const gchar *name = g_object_get_data(G_OBJECT(row), "workspace-name");
+    if (!name || !state->session) return;
+    if (state->ui_diagnostics)
+        g_message("workspace row-selected name=\"%s\"", name);
+    focus_workspace(state, name);
 }
 
 static void socket_path_ready(GObject *source, GAsyncResult *result,
@@ -2134,6 +2232,8 @@ static void activate(GtkApplication *application, gpointer user_data)
 
     struct app_state *state = g_new0(struct app_state, 1);
     state->window = GTK_WINDOW(window);
+    state->spaces_buttons = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                   g_free, NULL);
     state->floating_presentation = !classic_presentation_requested;
     state->ui_diagnostics =
         g_strcmp0(g_getenv("MACOVERVIEW_UI_DIAGNOSTICS"), "1") == 0;
@@ -2203,6 +2303,16 @@ static void activate(GtkApplication *application, gpointer user_data)
     gtk_label_set_xalign(GTK_LABEL(hint), 0.0f);
     gtk_widget_add_css_class(hint, "dim-label");
     gtk_box_append(GTK_BOX(box), hint);
+
+    GtkWidget *spaces_scroller = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(spaces_scroller),
+        GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_widget_set_hexpand(spaces_scroller, TRUE);
+    state->spaces_strip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(state->spaces_strip, GTK_ALIGN_START);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(spaces_scroller),
+                                  state->spaces_strip);
+    gtk_box_append(GTK_BOX(box), spaces_scroller);
 
     GtkWidget *move_controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *move_label = gtk_label_new("Move selected window to");

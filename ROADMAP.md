@@ -15,9 +15,28 @@
 - Owner-reported hover flicker and terminal preview distortion still require a
   later owner recheck on the accelerated desktop. Do not change the active
   Xorg, i3, Picom, or Touchégg session.
-- Next: resume the isolated classic/overlay interaction smoke when a disposable
-  Xvfb server is available; continue changes with model/unit coverage that can
-  run here, and keep physical hover, Retina quality, and 60 Hz claims open.
+- Next: run the classic/overlay and Spaces-button interaction smoke when a
+  disposable Xvfb server is available; keep physical hover, Retina quality,
+  Touchégg recognition and 60 Hz claims open.
+
+## Horizontal Spaces navigation strip (2026-12-15)
+
+- Added a horizontally scrolling Spaces row above the workspace previews. Each
+  button displays workspace focus and its i3 output, and selecting a button
+  calls the existing asynchronous i3 workspace-focus path. The existing
+  layout-preserving preview cards and classic mode remain available.
+- Buttons are keyed by workspace name and retained across unrelated i3 tree
+  updates; labels, focus styling, and order are reconciled in place. Removed
+  workspaces are dropped, and disconnect clears both presentations. This
+  avoids rebuilding the new strip for focus-only changes.
+- Normal, ASan/UBSan, and GCC analyzer builds and complete suites pass 10/10
+  each. The isolated Xvfb+i3 smoke exits with skip code 77 because Xvfb is
+  unavailable on this host. The strip's real pointer interaction and screen
+  presentation are therefore compile-qualified, not visually qualified.
+- This first strip identifies output on each item but does not yet provide
+  separate monitor-specific overview surfaces or cross-monitor movement.
+  Owner-reported physical hover flicker and terminal preview quality remain
+  unverified; the active desktop was not used.
 
 ## Mission and scope
 
