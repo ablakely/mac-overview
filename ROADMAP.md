@@ -29,6 +29,10 @@
   updates; labels, focus styling, and order are reconciled in place. Removed
   workspaces are dropped, and disconnect clears both presentations. This
   avoids rebuilding the new strip for focus-only changes.
+- The existing case-insensitive workspace/window search now filters the strip
+  as well as the preview cards, using the same bounded per-workspace text model.
+  Reconciliation refreshes each button's search text without replacing the
+  button instance.
 - Normal, ASan/UBSan, and GCC analyzer builds and complete suites pass 10/10
   each. The isolated Xvfb+i3 smoke exits with skip code 77 because Xvfb is
   unavailable on this host. The strip's real pointer interaction and screen

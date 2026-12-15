@@ -135,6 +135,7 @@ static gboolean classic_presentation_requested;
 
 static void reconcile_spaces_strip(struct app_state *state,
                                    const GPtrArray *workspaces);
+static void refresh_spaces_filter(struct app_state *state);
 static void workspace_strip_clicked(GtkButton *button, gpointer user_data);
 
 static int compare_frame_interval(const void *left, const void *right)
@@ -314,6 +315,7 @@ static void search_changed(GtkEditable *editable, gpointer user_data)
     (void)editable;
     struct app_state *state = user_data;
     gtk_list_box_invalidate_filter(GTK_LIST_BOX(state->workspace_list));
+    refresh_spaces_filter(state);
 }
 
 static gchar *try_strdup(const gchar *text)
@@ -1595,6 +1597,10 @@ static void reconcile_spaces_strip(struct app_state *state,
             g_hash_table_insert(state->spaces_buttons,
                 g_strdup(workspace->name), button);
         }
+        struct i3_tree_node *workspace_node = find_workspace(state->tree,
+            workspace->name, 0U);
+        g_object_set_data_full(G_OBJECT(button), "workspace-search-text",
+            i3_search_workspace_text(workspace_node), g_free);
         gchar *label = g_strdup_printf("%s  %s%s%s",
             workspace->focused ? "●" : "○", workspace->name,
             workspace->output && workspace->output[0] ? "  ·  " : "",
@@ -1621,6 +1627,22 @@ static void reconcile_spaces_strip(struct app_state *state,
             gtk_box_reorder_child_after(GTK_BOX(state->spaces_strip), button,
                                         previous);
         previous = button;
+    }
+    refresh_spaces_filter(state);
+}
+
+static void refresh_spaces_filter(struct app_state *state)
+{
+    if (!state || !state->spaces_strip || !state->search_entry)
+        return;
+    const gchar *query = gtk_editable_get_text(
+        GTK_EDITABLE(state->search_entry));
+    for (GtkWidget *button = gtk_widget_get_first_child(state->spaces_strip);
+         button; button = gtk_widget_get_next_sibling(button)) {
+        const gchar *search_text = g_object_get_data(G_OBJECT(button),
+            "workspace-search-text");
+        gtk_widget_set_visible(button,
+            search_text && i3_search_text_matches(search_text, query));
     }
 }
 
