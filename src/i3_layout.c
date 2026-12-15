@@ -183,6 +183,22 @@ struct i3_layout *i3_layout_build(const struct i3_tree_node *workspace,
     return layout;
 }
 
+guint i3_layout_count_except_window(const struct i3_layout *layout,
+                                    guint32 excluded_window_id)
+{
+    if (!layout || !layout->cells)
+        return 0U;
+    guint count = 0U;
+    for (guint i = 0U; i < layout->cells->len; i++) {
+        const struct i3_layout_cell *cell = g_ptr_array_index(layout->cells, i);
+        if (excluded_window_id != 0U &&
+            cell->window_id == excluded_window_id)
+            continue;
+        count++;
+    }
+    return count;
+}
+
 gint64 i3_layout_hit_test(const struct i3_layout *layout, gint width, gint height,
                           gdouble x, gdouble y)
 {

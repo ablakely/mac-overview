@@ -1809,11 +1809,15 @@ static GtkWidget *build_workspace_card(struct app_state *state,
     gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(window_buttons),
                                     GTK_SELECTION_NONE);
     gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(window_buttons), 3);
-    guint count = MIN(window_layout->cells->len, 12U);
-    for (guint n = 0; n < count; n++) {
+    const guint total_windows = i3_layout_count_except_window(window_layout,
+        state->own_window_id);
+    const guint count = MIN(total_windows, 12U);
+    guint added = 0U;
+    for (guint n = 0U; n < window_layout->cells->len && added < count; n++) {
         const struct i3_layout_cell *cell = g_ptr_array_index(
             window_layout->cells, n);
-        if (cell->window_id && cell->window_id == state->own_window_id)
+        if (state->own_window_id != 0U &&
+            cell->window_id == state->own_window_id)
             continue;
         struct node_focus_data *focus = g_try_malloc0(sizeof(*focus));
         if (!focus) continue;
@@ -1858,10 +1862,11 @@ static GtkWidget *build_workspace_card(struct app_state *state,
             }
         }
         gtk_flow_box_append(GTK_FLOW_BOX(window_buttons), actions);
+        added++;
     }
-    if (window_layout->cells->len > count) {
+    if (total_windows > count) {
         gchar *more = g_strdup_printf("%u more windows",
-            window_layout->cells->len - count);
+            total_windows - count);
         gtk_flow_box_append(GTK_FLOW_BOX(window_buttons),
             gtk_label_new(more ? more : "More windows"));
         g_free(more);

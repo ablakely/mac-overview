@@ -387,3 +387,19 @@ The animation benchmark reverses an in-progress close and checks that a fresh en
 - Stress fixture passed on normal, ASan/UBSan (`detect_leaks=0`), and GCC analyzer binaries. All ten Meson tests pass in normal, ASan/UBSan, and analyzer builds. This verifies bounded queueing and eventual refresh under this synthetic workload; it does not qualify sustained frame rate, native capture latency, or real GPU performance.
 - The test-owned Xvfb session is software-rendered and cannot qualify Intel Iris Pro rendering, physical panel presentation, Touchégg recognition, or 60 Hz operation. `docs/retina-qualification.md` records the owner-authorized physical procedure. The active desktop was not touched.
 - Next: MacOverview's remaining performance claim needs owner-authorized physical Retina/Intel and Touchégg qualification; transition to MacConnect's independent userspace architecture and preserved research while that physical gate remains pending.
+
+## Self-window exclusion in workspace action limits (2026-12-15)
+
+- MacOverview already excludes its own i3 window ID from thumbnail capture,
+  miniature drawing, and focus/action buttons. Review found the 12-window action
+  cap and “more windows” count were still calculated before applying that
+  exclusion, so the app's own window could consume a visible action slot and
+  distort the overflow count.
+- Added a testable layout helper that counts cells excluding a selected X window
+  ID. Workspace cards now continue scanning after the self window until they
+  fill the 12 eligible action slots, and compute overflow from eligible cells.
+  The geometry remains unchanged; this affects only the action list.
+- Focused layout tests pass in normal, ASan/UBSan, and GCC analyzer builds. Full
+  suites pass 10/10 in all three. Xvfb is unavailable, so pointer interaction,
+  physical hover flicker, and Retina preview appearance remain unqualified.
+  No active desktop or X11 session was used.

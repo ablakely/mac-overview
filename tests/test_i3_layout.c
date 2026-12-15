@@ -36,6 +36,10 @@ static void test_absolute_geometry_and_floating(void)
     g_assert_no_error(error);
     g_assert_nonnull(layout);
     g_assert_cmpuint(layout->cells->len, ==, 3);
+    g_assert_cmpuint(i3_layout_count_except_window(layout, 0U), ==, 3U);
+    g_assert_cmpuint(i3_layout_count_except_window(layout, 234567U), ==, 2U);
+    g_assert_cmpuint(i3_layout_count_except_window(layout, 999999U), ==, 3U);
+    g_assert_cmpuint(i3_layout_count_except_window(NULL, 234567U), ==, 0U);
     const struct i3_layout_cell *left = g_ptr_array_index(layout->cells, 0);
     const struct i3_layout_cell *right = g_ptr_array_index(layout->cells, 1);
     const struct i3_layout_cell *floating = g_ptr_array_index(layout->cells, 2);
